@@ -17,6 +17,7 @@ nlohmann/json ilk yapılandırmada resmi GitHub depolarından, sabit sürümlerl
 - `core/`: motordan bağımsız çekirdek. Pencere ve grafik API'si bilmez.
 - `editor/`: SDL3 + Dear ImGui + OpenGL 3.3 masaüstü uygulaması.
 - `cli/`: aynı çekirdeği kullanan komut satırı aracı.
+- `mcp/`: agent'lar için MCP sunucusu (okuma, komut, poz, lint, render).
 - `tests/`: çekirdek testleri ve gizli pencerede gerçek editörü süren testler.
 
 ## Agent kullanımı
@@ -34,6 +35,10 @@ Editörde açık olan dosya diskte değişirse kendiliğinden yenilenir, bu yüz
 insan aynı dosyada yan yana çalışabilir.
 
 Oyun tarafında animasyon oynatma `core/player.h` içindedir: katmanlar, geçişler, kuyruk ve olaylar.
+
+Aynı işlemler MCP ile de yapılır. Sunucu yalnızca verilen klasördeki dosyalara erişir:
+
+    claude mcp add kukla -- "$PWD/build/kukla-mcp" "$PWD/examples"
 
 ## Clean-room kuralı
 

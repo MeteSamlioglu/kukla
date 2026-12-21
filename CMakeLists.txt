@@ -81,4 +81,13 @@ if(KUKLA_BUILD_EDITOR)
   add_executable(editor_tests tests/editor_tests.cpp)
   target_link_libraries(editor_tests PRIVATE kukla_ui)
   add_test(NAME editor COMMAND editor_tests)
+
+  add_executable(kukla-mcp mcp/main.cpp)
+  target_link_libraries(kukla-mcp PRIVATE kukla_ui)
+  target_compile_options(kukla-mcp PRIVATE ${KUKLA_WARNINGS})
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/mcp_test.py
+      $<TARGET_FILE:kukla-mcp> ${CMAKE_SOURCE_DIR}/examples)
+  endif()
 endif()

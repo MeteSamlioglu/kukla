@@ -43,6 +43,8 @@ void applyStyle() {
 
 Platform::Platform(const Options& options) : hidden_(options.hidden) {
     try {
+        // A hidden run must not take the focus or show up in the Dock.
+        if (hidden_) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
         if (!SDL_Init(SDL_INIT_VIDEO)) failSdl("SDL_Init");
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
