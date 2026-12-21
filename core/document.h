@@ -11,6 +11,9 @@ namespace kukla {
 
 using Json = nlohmann::ordered_json;
 
+// Key times are stored in steps of 0.1 ms, so equal times compare equal.
+double snapTime(double time);
+
 // All parsing and command errors are reported as std::runtime_error.
 Json toJson(const Skeleton& skeleton);
 Skeleton fromJson(const Json& json);
@@ -22,6 +25,19 @@ Skeleton fromJson(const Json& json);
 //   {"op":"set_bone","name":"arm","rotation":45}
 //   {"op":"rename_bone","name":"arm","to":"arm_left"}
 //   {"op":"delete_bone","name":"arm"}            (also deletes its descendants)
+//
+//   {"op":"create_animation","name":"idle","duration":2}
+//   {"op":"rename_animation","name":"idle","to":"wait"}
+//   {"op":"set_duration","name":"idle","duration":3}
+//   {"op":"delete_animation","name":"idle"}
+//
+// Key values are relative to the setup pose (scale: factor, others: offset).
+// Channels: x y rotation scaleX scaleY shearX shearY. A curve shapes the way to the
+// next key: "linear", "stepped" or Bezier handles [x1,y1,x2,y2].
+//   {"op":"set_key","animation":"idle","bone":"arm","channel":"rotation",
+//    "time":0.5,"value":20,"curve":[0.4,0,0.6,1]}     (adds or replaces the key)
+//   {"op":"move_key","animation":"idle","bone":"arm","channel":"rotation","time":0.5,"to":0.7}
+//   {"op":"delete_key","animation":"idle","bone":"arm","channel":"rotation","time":0.5}
 class Document {
 public:
     const Skeleton& skeleton() const { return skeleton_; }
@@ -30,7 +46,7 @@ public:
     // Consecutive commands with the same non-empty mergeKey share one undo step.
     void execute(const Json& command, const std::string& mergeKey = {});
     // All or nothing, as one undo step.
-    void executeAll(const Json& commands);
+    void executeAll(const Json& commands, const std::string& mergeKey = {});
     void endMerge() { mergeKey_.clear(); }
 
     bool canUndo() const { return !undo_.empty(); }

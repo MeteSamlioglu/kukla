@@ -70,9 +70,61 @@ int main(int argc, char** argv) {
     const auto moved = editor.document().skeleton().worldTransforms();
     CHECK(near(moved[1].x, 20) && near(moved[1].y, 230));
 
+    // In animation mode the same drag sets a key and leaves the setup pose alone.
+    editor.select("root");
+    key(ImGuiKey_E);
+    Document withAnimation;
+    withAnimation.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"root","length":100,"y":100,"rotation":90},
+        {"op":"create_animation","name":"wave","duration":2},
+        {"op":"set_key","animation":"wave","bone":"root","channel":"rotation","time":0,"value":0}])"));
+    const auto path = std::filesystem::temp_directory_path() / "kukla_editor_test.json";
+    withAnimation.save(path);
+    editor.open(path);
+    std::filesystem::remove(path);
+    editor.select("root");
+    editor.showAnimation("wave", 1);
+    for (int i = 0; i < 3; ++i) step();
+    drag({0, 150}, {50, 100});
+    const auto& track = [&]() -> const Track& { return editor.document().skeleton().animations[0].tracks[0]; };
+    CHECK(near(bones()[0].rotation, 90));
+    CHECK(track().keys.size() == 2 && track().keys[1].time == 1 && near(track().keys[1].value, -90));
+
+    // Drag that key from 1 s to 1.5 s on the first timeline row; undo is one step.
+    const auto dragScreen = [&](ImVec2 a, ImVec2 b) {
+        step([&] { io.AddMousePosEvent(a.x, a.y); });
+        step([&] { io.AddMouseButtonEvent(0, true); });
+        for (int i = 1; i <= 10; ++i)
+            step([&] { io.AddMousePosEvent(a.x + (b.x - a.x) * i / 10, a.y + (b.y - a.y) * i / 10); });
+        step([&] { io.AddMouseButtonEvent(0, false); });
+        step();
+    };
+    const auto row = [&](double time) {
+        ImVec2 p = editor.timelineToScreen(time);
+        p.y += 20;
+        return p;
+    };
+    dragScreen(row(1), row(1.5));
+    CHECK(track().keys.size() == 2 && std::abs(track().keys[1].time - 1.5) < 0.02);
+    key(ImGuiKey_Z, true);
+    CHECK(track().keys.size() == 2 && track().keys[1].time == 1);
+
+    // Space plays, the ruler scrubs.
+    dragScreen(editor.timelineToScreen(0.2), editor.timelineToScreen(0.5));
+    CHECK(std::abs(editor.time() - 0.5) < 0.02);
+    key(ImGuiKey_Space);
+    SDL_Delay(50);
+    step();
+    CHECK(editor.time() > 0.52);
+    key(ImGuiKey_Space);
+    dragScreen(row(1), row(1));
+
     if (argc > 1) platform.screenshot(argv[1]);
+    // With a key selected, Delete removes the key, then the bone.
     key(ImGuiKey_Delete);
-    CHECK(bones().size() == 1);
+    CHECK(track().keys.size() == 1 && bones().size() == 1);
+    key(ImGuiKey_Delete);
+    CHECK(bones().empty());
 
     // Closing with unsaved changes must not quit right away.
     editor.requestQuit();

@@ -97,11 +97,61 @@ static void files() {
         R"({"format":"kukla","version":1,"bones":[{"name":"b","parent":"a"},{"name":"a"}]})")));
 }
 
+static void animations() {
+    Curve bezier{Curve::Type::Bezier, 0.42, 0, 0.58, 1};
+    CHECK_NEAR(bezier.evaluate(0), 0);
+    CHECK_NEAR(bezier.evaluate(0.5), 0.5);
+    CHECK_NEAR(bezier.evaluate(1), 1);
+    CHECK(bezier.evaluate(0.2) < 0.1);
+    // With handles on the diagonal the curve is a straight line.
+    CHECK_NEAR((Curve{Curve::Type::Bezier, 1 / 3., 1 / 3., 2 / 3., 2 / 3.}.evaluate(0.3)), 0.3);
+
+    Document d;
+    d.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"a","rotation":10,"scaleX":2},
+        {"op":"create_bone","name":"b"},
+        {"op":"create_animation","name":"idle","duration":1},
+        {"op":"set_key","animation":"idle","bone":"a","channel":"rotation","time":1.5,"value":40},
+        {"op":"set_key","animation":"idle","bone":"a","channel":"rotation","time":0.5,"value":20},
+        {"op":"set_key","animation":"idle","bone":"a","channel":"scaleX","time":0,"value":0.5,"curve":"stepped"},
+        {"op":"set_key","animation":"idle","bone":"a","channel":"scaleX","time":1,"value":3},
+        {"op":"set_key","animation":"idle","bone":"b","channel":"x","time":0,"value":7}])"));
+    const auto at = [&](double t) { return d.skeleton().pose(d.skeleton().findAnimation("idle"), t); };
+    CHECK_NEAR(d.skeleton().animations[0].duration, 1.5);
+    CHECK_NEAR(at(0)[0].rotation, 30);
+    CHECK_NEAR(at(1)[0].rotation, 40);
+    CHECK_NEAR(at(9)[0].rotation, 50);
+    CHECK_NEAR(at(0.99)[0].scaleX, 1);
+    CHECK_NEAR(at(1)[0].scaleX, 6);
+    CHECK_NEAR(d.skeleton().pose(nullptr, 1)[0].rotation, 10);
+    CHECK(toJson(fromJson(toJson(d.skeleton()))) == toJson(d.skeleton()));
+
+    const auto fails = [&](const char* command) { CHECK_THROWS(d.execute(Json::parse(command))); };
+    fails(R"({"op":"set_duration","name":"idle","duration":1})");
+    fails(R"({"op":"set_duration","name":"idle","duration":0})");
+    fails(R"({"op":"set_key","animation":"idle","bone":"a","channel":"rotation","time":-1,"value":0})");
+    fails(R"({"op":"set_key","animation":"idle","bone":"a","channel":"rotation","time":0,"value":0,"curve":[2,0,1,1]})");
+    fails(R"({"op":"move_key","animation":"idle","bone":"a","channel":"rotation","time":0.5,"to":1.5})");
+    fails(R"({"op":"delete_key","animation":"idle","bone":"a","channel":"rotation","time":0.6})");
+
+    d.execute(Json::parse(R"({"op":"move_key","animation":"idle","bone":"a","channel":"rotation","time":0.5,"to":0.7})"));
+    CHECK_NEAR(d.skeleton().animations[0].tracks[0].keys[0].time, 0.7);
+    d.execute(Json::parse(R"({"op":"delete_key","animation":"idle","bone":"b","channel":"x","time":0})"));
+    CHECK(d.skeleton().animations[0].tracks.size() == 2);
+    d.undo();
+    // Deleting a bone drops its tracks and keeps the others pointing at the right bone.
+    d.execute({{"op", "delete_bone"}, {"name", "a"}});
+    CHECK(d.skeleton().animations[0].tracks.size() == 1);
+    CHECK(d.skeleton().animations[0].tracks[0].bone == 0);
+    CHECK_NEAR(at(0)[0].x, 7);
+}
+
 int main() {
     transforms();
     commands();
     merging();
     files();
+    animations();
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;
 }

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "document.h"
 
@@ -29,6 +30,11 @@ public:
     const std::string& selection() const { return selected_; }
     void select(const std::string& bone) { selected_ = bone; }
     void setTool(Tool tool) { tool_ = tool; }
+    // Shows an animation at a time; an empty name shows the setup pose.
+    void showAnimation(const std::string& name, double time = 0);
+    double time() const { return time_; }
+    // Screen position of a time on the timeline ruler.
+    ImVec2 timelineToScreen(double time) const;
     ImVec2 worldToScreen(Vec2 world) const;
 
 private:
@@ -41,6 +47,9 @@ private:
     };
 
     void execute(const Json& command, const std::string& mergeKey = {});
+    // Edits bone properties given as final posed values. In setup mode this changes the
+    // setup pose, in animation mode it sets keys at the current time.
+    void editBone(const std::vector<std::pair<Channel, double>>& values, const std::string& mergeKey);
     void attempt(const std::function<void()>& action);
     void undo();
     void redo();
@@ -56,17 +65,25 @@ private:
     void shortcuts();
     void menuBar();
     void dockspace();
+    const Animation* animation() const { return doc_.skeleton().findAnimation(animation_); }
+    std::vector<Bone> posedBones() const { return doc_.skeleton().pose(animation(), time_); }
+    void advanceTime();
+    void timelinePanel();
+    void timelineToolbar();
+    void dopesheet(const Animation& animation);
+    void keyEditor(const Animation& animation);
     void treePanel();
     void treeNode(int index);
     void inspectorPanel();
     void viewportPanel();
-    void drawSkeleton(ImDrawList* list, const std::vector<Affine>& world, int hovered) const;
-    void handleTool(const std::vector<Affine>& world, int hovered, bool viewHovered);
+    void drawSkeleton(ImDrawList* list, const std::vector<Bone>& bones, const std::vector<Affine>& world, int hovered) const;
+    void fitView(const std::vector<Bone>& bones, const std::vector<Affine>& world);
+    void handleTool(const std::vector<Bone>& bones, const std::vector<Affine>& world, int hovered, bool viewHovered);
     void modals();
     void updateTitle();
 
     Vec2 screenToWorld(ImVec2 screen) const;
-    int boneAt(ImVec2 screen, const std::vector<Affine>& world) const;
+    int boneAt(ImVec2 screen, const std::vector<Bone>& bones, const std::vector<Affine>& world) const;
 
     SDL_Window* window_;
     Document doc_;
@@ -78,12 +95,28 @@ private:
     Vec2 center_{0, 150};
     double zoom_ = 2;
     ImVec2 viewPos_{}, viewSize_{};
+    int fitFrames_ = 0;  // Fit the skeleton while the layout settles after opening a file.
 
     bool dragging_ = false;
     Vec2 dragWorld_{};       // World position where the drag started.
     Vec2 dragGrab_{};        // Move tool: bone origin minus mouse, in world space.
     double dragAngle_ = 0;   // Rotate tool: last mouse angle, in parent space.
     double dragRotation_ = 0;
+
+    // Animation mode. An empty name means setup mode.
+    std::string animation_;
+    double time_ = 0;
+    bool playing_ = false, loop_ = true;
+    float rulerX_ = 0, rulerY_ = 0, rulerWidth_ = 1;
+    double rulerDuration_ = 1;
+    struct KeyRef {
+        std::string bone;
+        Channel channel = Channel::Rotation;
+        double time = 0;
+    };
+    std::optional<KeyRef> key_;
+    bool keyDragging_ = false;
+    std::string animationName_;
 
     std::string renameFor_, renameText_;
     std::string error_;

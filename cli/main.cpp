@@ -12,7 +12,8 @@ int usage() {
     std::cerr << "usage:\n"
                  "  kukla-cli new   <file>                  create an empty skeleton\n"
                  "  kukla-cli apply <file> <commands|->     apply a JSON array of commands and save\n"
-                 "  kukla-cli pose  <file>                  print world positions of all bones\n";
+                 "  kukla-cli pose  <file> [<animation> <time>]\n"
+                 "                                          print world positions of all bones\n";
     return 2;
 }
 
@@ -36,9 +37,16 @@ int main(int argc, char** argv) try {
         }
         doc.executeAll(commands);
         doc.save(argv[2]);
-    } else if (mode == "pose" && argc == 3) {
+    } else if (mode == "pose" && (argc == 3 || argc == 5)) {
         doc.load(argv[2]);
-        const auto world = doc.skeleton().worldTransforms();
+        const Animation* animation = nullptr;
+        double time = 0;
+        if (argc == 5) {
+            animation = doc.skeleton().findAnimation(argv[3]);
+            if (!animation) throw std::runtime_error(std::string("no animation named ") + argv[3]);
+            time = std::stod(argv[4]);
+        }
+        const auto world = worldTransforms(doc.skeleton().pose(animation, time));
         Json out = Json::array();
         for (size_t i = 0; i < world.size(); ++i) {
             const Bone& bone = doc.skeleton().bones[i];
