@@ -72,6 +72,7 @@ public:
     void executeAll(const Json& commands, const std::string& mergeKey = {});
     void endMerge() { mergeKey_.clear(); }
 
+    size_t undoCount() const { return undo_.size(); }
     bool canUndo() const { return !undo_.empty(); }
     bool canRedo() const { return !redo_.empty(); }
     void undo();

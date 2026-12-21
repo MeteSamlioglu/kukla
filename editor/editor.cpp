@@ -130,6 +130,8 @@ void Editor::deleteSelected() {
 
 void Editor::open(const std::filesystem::path& path) {
     doc_.load(path);
+    agent_.clear();
+    chatUndo_.reset();
     fitFrames_ = 3;
     selected_.clear();
     selectedSlot_.clear();
@@ -230,6 +232,7 @@ void Editor::requestQuit() {
 
 void Editor::draw() {
     pollDialog();
+    agent_.poll();
     watchFile();
     advanceTime();
     shortcuts();
@@ -237,6 +240,7 @@ void Editor::draw() {
     dockspace();
     treePanel();
     slotsPanel();
+    chatPanel();
     inspectorPanel();
     viewportPanel();
     timelinePanel();
@@ -283,6 +287,8 @@ void Editor::menuBar() {
         if (ImGui::MenuItem("New")) {
             confirmDiscard([this] {
                 doc_ = Document{};
+                agent_.clear();
+                chatUndo_.reset();
                 selected_.clear();
                 showAnimation({});
             });
@@ -313,10 +319,12 @@ void Editor::dockspace() {
         ImGui::DockBuilderSetNodeSize(id, ImGui::GetMainViewport()->WorkSize);
         ImGuiID center = id;
         ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.24f, nullptr, &center);
+        const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.27f, nullptr, &center);
         const ImGuiID timeline =
             ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, nullptr, &center);
         const ImGuiID bottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.5f, nullptr, &right);
         ImGui::DockBuilderDockWindow("Viewport", center);
+        ImGui::DockBuilderDockWindow("Chat", left);
         ImGui::DockBuilderDockWindow("Timeline", timeline);
         ImGui::DockBuilderDockWindow("Tree", right);
         ImGui::DockBuilderDockWindow("Slots", right);
@@ -673,6 +681,100 @@ void Editor::inspectorPanel() {
                         selected_ + ".length");
             if (ImGui::IsItemDeactivated()) doc_.endMerge();
             ImGui::PopItemWidth();
+        }
+    }
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------- chat
+
+std::string Editor::chatContext() const {
+    std::string context = "Open file: " + doc_.path().filename().string();
+    if (animation()) {
+        char time[32];
+        SDL_snprintf(time, sizeof time, "%.2f", time_);
+        context += "; shown animation: " + animation_ + " at " + time + " s";
+    } else {
+        context += "; shown: the setup pose";
+    }
+    if (!selected_.empty()) context += "; selected bone: " + selected_;
+    if (!selectedSlot_.empty()) context += "; selected slot: " + selectedSlot_;
+    return context;
+}
+
+void Editor::sendChat(const std::string& text) {
+    static constexpr const char* models[] = {"claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"};
+    attempt([&] {
+        if (doc_.path().empty()) throw std::runtime_error("Save the skeleton first: the chat works on the file.");
+        if (doc_.dirty()) doc_.save(doc_.path());
+        const auto folder = std::filesystem::absolute(doc_.path()).parent_path();
+        agent_.send(text, chatContext(), folder, models[chatModel_]);
+        chatUndo_ = doc_.undoCount();
+        chatText_.clear();
+    });
+}
+
+void Editor::undoChat() {
+    if (!chatUndo_) return;
+    while (doc_.undoCount() > *chatUndo_) undo();
+    chatUndo_.reset();
+    // The agent reads the file, so it has to match what is shown here.
+    save();
+}
+
+void Editor::chatPanel() {
+    if (ImGui::Begin("Chat")) {
+        ImGui::BeginDisabled(agent_.busy());
+        ImGui::SetNextItemWidth(130);
+        ImGui::Combo("##model", &chatModel_, "Opus 5.6\0Sonnet 5.6\0Haiku 5.5\0");
+        ImGui::SameLine();
+        if (ImGui::Button("New Chat")) {
+            agent_.clear();
+            chatUndo_.reset();
+        }
+        ImGui::EndDisabled();
+        ImGui::Separator();
+
+        const float inputHeight = ImGui::GetTextLineHeight() * 4 + ImGui::GetFrameHeightWithSpacing() + 24;
+        if (ImGui::BeginChild("messages", {0, -inputHeight})) {
+            if (agent_.messages().empty())
+                ImGui::TextWrapped("Ask for a change, such as \"make the wave slower and add a blink\". "
+                                   "Uses the Claude Code installed on this computer.");
+            ImGui::PushTextWrapPos();
+            for (const Agent::Message& m : agent_.messages()) {
+                ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+                if (m.kind == Agent::Message::Kind::User) color = {1.0f, 0.78f, 0.4f, 1};
+                if (m.kind == Agent::Message::Kind::Tool) color = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+                if (m.kind == Agent::Message::Kind::Error) color = {1.0f, 0.5f, 0.5f, 1};
+                ImGui::PushStyleColor(ImGuiCol_Text, color);
+                ImGui::TextUnformatted(m.text.c_str());
+                ImGui::PopStyleColor();
+                if (m.kind != Agent::Message::Kind::Tool) ImGui::Spacing();
+            }
+            ImGui::PopTextWrapPos();
+            if (agent_.busy()) ImGui::TextDisabled("Working%.*s", 1 + static_cast<int>(ImGui::GetTime() * 2) % 3, "...");
+            if (chatShown_ != agent_.messages().size()) {
+                chatShown_ = agent_.messages().size();
+                ImGui::SetScrollHereY(1);
+            }
+        }
+        ImGui::EndChild();
+
+        const bool enter = ImGui::InputTextMultiline(
+            "##input", &chatText_, {-1, ImGui::GetTextLineHeight() * 4},
+            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine | ImGuiInputTextFlags_WordWrap);
+        const bool empty = chatText_.find_first_not_of(" \n\t") == std::string::npos;
+        if (agent_.busy()) {
+            if (ImGui::Button("Stop")) agent_.stop();
+        } else {
+            ImGui::BeginDisabled(empty);
+            if ((ImGui::Button(doc_.dirty() ? "Save and Send" : "Send") || enter) && !empty) sendChat(chatText_);
+            ImGui::EndDisabled();
+            if (chatUndo_ && doc_.undoCount() > *chatUndo_) {
+                ImGui::SameLine();
+                if (ImGui::Button("Undo Its Changes")) undoChat();
+                ImGui::SetItemTooltip("Takes back everything that changed since your last message.");
+            }
         }
     }
     ImGui::End();

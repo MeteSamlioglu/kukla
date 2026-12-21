@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "agent.h"
 #include "document.h"
 #include "images.h"
 
@@ -30,6 +31,9 @@ public:
     void requestQuit();  // Asks about unsaved changes first.
     bool shouldQuit() const { return quit_; }
 
+    void sendChat(const std::string& text);
+    const Agent& agent() const { return agent_; }
+    void undoChat();  // Takes back every change since the last chat message.
     const Document& document() const { return doc_; }
     const std::string& selection() const { return selected_; }
     void select(const std::string& bone) { selected_ = bone; }
@@ -78,6 +82,8 @@ private:
     void watchFile();
     void addImage(const std::filesystem::path& path);
     void slotsPanel();
+    void chatPanel();
+    std::string chatContext() const;
     void slotInspector();
     void meshInspector(const Slot& slot, const Attachment& attachment, const std::string& skin);
     void handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
@@ -108,6 +114,11 @@ private:
     std::string selectedSlot_;  // When set, Properties shows this slot instead of the bone.
     std::string skin_ = kDefaultSkin;
     ImageCache images_;
+    Agent agent_;
+    std::string chatText_;
+    int chatModel_ = 0;
+    size_t chatShown_ = 0;               // Messages already scrolled to.
+    std::optional<size_t> chatUndo_;     // Undo depth when the last message was sent.
     double watched_ = 0;
     Tool tool_ = Tool::Select;
     bool quit_ = false;

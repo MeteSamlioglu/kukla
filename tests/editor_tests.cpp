@@ -166,9 +166,34 @@ int main(int argc, char** argv) {
     CHECK(near(bones()[0].length, 42) && !editor.document().dirty());
     key(ImGuiKey_Z, true);
     CHECK(near(bones()[0].length, 100));
+
+    // Chat: the agent edits the file through its tools, and its work can be undone at once.
+    SDL_setenv_unsafe("KUKLA_CLAUDE", KUKLA_FAKE_CLAUDE, 1);
+    const auto chat = [&](const char* text) {
+        editor.sendChat(text);
+        CHECK(editor.agent().busy());
+        for (int i = 0; i < 1000 && editor.agent().busy(); ++i) {
+            SDL_Delay(10);
+            step();
+        }
+        CHECK(!editor.agent().busy());
+        SDL_Delay(600);
+        step();
+        return editor.agent().messages().back().text;
+    };
+    CHECK(chat("longer root") == "done");
+    CHECK(near(bones()[0].length, 77) && !editor.document().dirty());
+    editor.undoChat();
+    CHECK(near(bones()[0].length, 100) && !editor.document().dirty());
+    CHECK(chat("again") == "resumed");
+    CHECK(chat("fail") == "plain text problem\n");
+    CHECK(editor.agent().messages().back().kind == Agent::Message::Kind::Error);
+    if (argc > 2) platform.screenshot(argv[2]);
+    editor.select("root");
     std::filesystem::remove(path);
 
     // Closing with unsaved changes must not quit right away.
+    key(ImGuiKey_Delete);
     editor.requestQuit();
     step();
     CHECK(!editor.shouldQuit());

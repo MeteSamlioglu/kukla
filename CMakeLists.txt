@@ -65,7 +65,7 @@ if(KUKLA_BUILD_EDITOR)
     ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
   target_link_libraries(imgui_sdl3 PUBLIC SDL3::SDL3-static OpenGL::GL)
 
-  add_library(kukla_ui STATIC editor/editor.cpp editor/images.cpp editor/platform.cpp)
+  add_library(kukla_ui STATIC editor/agent.cpp editor/editor.cpp editor/images.cpp editor/platform.cpp)
   target_include_directories(kukla_ui PUBLIC editor)
   target_link_libraries(kukla_ui PUBLIC kukla_core imgui_sdl3)
   target_compile_options(kukla_ui PRIVATE ${KUKLA_WARNINGS})
@@ -80,11 +80,17 @@ if(KUKLA_BUILD_EDITOR)
 
   add_executable(editor_tests tests/editor_tests.cpp)
   target_link_libraries(editor_tests PRIVATE kukla_ui)
+  target_compile_definitions(editor_tests PRIVATE KUKLA_FAKE_CLAUDE="${CMAKE_SOURCE_DIR}/tests/fake_claude.py")
+  add_dependencies(editor_tests kukla-mcp)
   add_test(NAME editor COMMAND editor_tests)
 
   add_executable(kukla-mcp mcp/main.cpp)
   target_link_libraries(kukla-mcp PRIVATE kukla_ui)
   target_compile_options(kukla-mcp PRIVATE ${KUKLA_WARNINGS})
+  # The chat panel starts the server that sits next to the editor.
+  add_dependencies(Kukla kukla-mcp)
+  add_custom_command(TARGET Kukla POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_FILE:kukla-mcp> $<TARGET_FILE_DIR:Kukla>)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_FOUND)
     add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/mcp_test.py
