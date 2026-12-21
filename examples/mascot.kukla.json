@@ -1,0 +1,18 @@
+{
+  "format": "kukla",
+  "version": 1,
+  "bones": [
+    {"name": "root"},
+    {"name": "hip", "parent": "root", "length": 30, "y": 130, "rotation": 90},
+    {"name": "torso", "parent": "hip", "length": 90, "x": 30},
+    {"name": "head", "parent": "torso", "length": 80, "x": 100},
+    {"name": "arm_left", "parent": "torso", "length": 55, "x": 85, "y": 25, "rotation": 130},
+    {"name": "forearm_left", "parent": "arm_left", "length": 45, "x": 55, "rotation": 20},
+    {"name": "arm_right", "parent": "torso", "length": 55, "x": 85, "y": -25, "rotation": -130},
+    {"name": "forearm_right", "parent": "arm_right", "length": 45, "x": 55, "rotation": -20},
+    {"name": "leg_left", "parent": "root", "length": 65, "x": -20, "y": 125, "rotation": -95},
+    {"name": "shin_left", "parent": "leg_left", "length": 55, "x": 65, "rotation": 5},
+    {"name": "leg_right", "parent": "root", "length": 65, "x": 20, "y": 125, "rotation": -85},
+    {"name": "shin_right", "parent": "leg_right", "length": 55, "x": 65, "rotation": -5}
+  ]
+}

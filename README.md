@@ -1,0 +1,34 @@
+# Kukla
+
+Bağımsız bir C++ masaüstü 2D iskelet animasyonu editörü. "Kukla" geçici bir addır.
+
+## Derleme
+
+CMake 3.24+, Ninja ve C++20 destekli bir derleyici gerekir. SDL3, Dear ImGui ve
+nlohmann/json ilk yapılandırmada resmi GitHub depolarından, sabit sürümlerle indirilir.
+
+    cmake -S . -B build -G Ninja
+    cmake --build build
+    ctest --test-dir build --output-on-failure
+    open build/Kukla.app --args "$PWD/examples/mascot.kukla.json"
+
+## Yapı
+
+- `core/`: motordan bağımsız çekirdek. Pencere ve grafik API'si bilmez.
+- `editor/`: SDL3 + Dear ImGui + OpenGL 3.3 masaüstü uygulaması.
+- `cli/`: aynı çekirdeği kullanan komut satırı aracı.
+- `tests/`: çekirdek testleri ve gizli pencerede gerçek editörü süren testler.
+
+## Agent kullanımı
+
+Her düzenleme bir JSON komutudur. Editör de aynı komutları kullanır, bu yüzden
+doğrulama ve geri alma ortaktır. Komut listesi `core/document.h` içindedir.
+
+    build/kukla-cli apply dosya.json komutlar.json
+    build/kukla-cli pose dosya.json
+    build/Kukla.app/Contents/MacOS/Kukla dosya.json --screenshot kare.png
+
+## Clean-room kuralı
+
+Spine runtime'larının kaynak koduna bakılmaz ve oradan kod alınmaz. Dosya formatı
+bize aittir. Yalnızca herkese açık kullanıcı belgelerindeki kavramlar referans alınır.
