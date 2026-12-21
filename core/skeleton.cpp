@@ -50,7 +50,10 @@ Pose Skeleton::pose(const Animation* animation, double time) const {
         posed.drawOrder.push_back(static_cast<int>(posed.slots.size()));
         posed.slots.push_back({slot.color, slot.attachment, {}});
     }
-    if (!animation) return posed;
+    if (!animation) {
+        for (const IkConstraint& ik : iks) applyIk(ik, posed.bones);
+        return posed;
+    }
     for (const Track& track : animation->tracks) {
         double& target = isSlotChannel(track.channel)
                              ? posed.slots[track.target].color[colorIndex(track.channel)]
@@ -65,9 +68,41 @@ Pose Skeleton::pose(const Animation* animation, double time) const {
     for (const DeformTrack& track : animation->deforms)
         if (posed.slots[track.slot].attachment == track.attachment)
             posed.slots[track.slot].deform = track.sample(time);
+    for (const IkConstraint& ik : iks) applyIk(ik, posed.bones);
     for (const DrawOrderKey& key : animation->drawOrders)
         if (key.time <= time) posed.drawOrder = key.order;
     return posed;
+}
+
+void applyIk(const IkConstraint& ik, std::vector<Bone>& bones) {
+    std::vector<Affine> world = worldTransforms(bones);
+    const Vec2 target{world[ik.target].x, world[ik.target].y};
+
+    // Turns a bone so that the world point `from`, which moves with it, lies towards `to`.
+    const auto turn = [&](int index, Vec2 from, Vec2 to) {
+        Bone& bone = bones[index];
+        const Affine parent = bone.parent >= 0 ? world[bone.parent] : Affine{};
+        if (!parent.invertible()) return;
+        const Vec2 a = parent.inverse().apply(from), b = parent.inverse().apply(to);
+        const double angle = std::atan2(b.y - bone.y, b.x - bone.x) - std::atan2(a.y - bone.y, a.x - bone.x);
+        bone.rotation += std::remainder(angle, 2 * std::numbers::pi) * 180 / std::numbers::pi * ik.mix;
+    };
+    const auto distance = [](Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); };
+    const auto tip = [&] { return world[ik.bone].apply({bones[ik.bone].length, 0}); };
+
+    if (ik.chain == 2) {
+        const int upper = bones[ik.bone].parent;
+        const Vec2 start{world[upper].x, world[upper].y}, joint{world[ik.bone].x, world[ik.bone].y};
+        const double first = distance(start, joint), second = distance(joint, tip()), reach = distance(start, target);
+        if (first < 1e-9 || reach < 1e-9) return;
+        // Law of cosines; the clamp straightens the chain when the target is out of reach.
+        const double cosine = (first * first + reach * reach - second * second) / (2 * first * reach);
+        const double bend = std::acos(std::clamp(cosine, -1.0, 1.0)) * (ik.bendUp ? 1 : -1);
+        const double angle = std::atan2(target.y - start.y, target.x - start.x) + bend;
+        turn(upper, joint, {start.x + std::cos(angle) * first, start.y + std::sin(angle) * first});
+        world = worldTransforms(bones);
+    }
+    if (distance(tip(), {world[ik.bone].x, world[ik.bone].y}) > 1e-9) turn(ik.bone, tip(), target);
 }
 
 int Skeleton::findSlot(const std::string& name) const {

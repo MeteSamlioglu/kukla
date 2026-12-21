@@ -265,6 +265,42 @@ static void meshes() {
     CHECK(toJson(fromJson(toJson(s))) == toJson(s));
 }
 
+static void ik() {
+    Document d;
+    d.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"body","x":7,"y":3,"rotation":30,"scaleX":2,"scaleY":-2},
+        {"op":"create_bone","name":"arm","parent":"body","length":30,"x":5,"rotation":20},
+        {"op":"create_bone","name":"hand","parent":"arm","length":20,"x":30,"y":4,"rotation":-50,"scaleX":1.5},
+        {"op":"create_bone","name":"goal","x":60,"y":-40},
+        {"op":"create_ik","name":"reach","bone":"hand","target":"goal","chain":2},
+        {"op":"create_animation","name":"a","duration":1},
+        {"op":"set_key","animation":"a","bone":"goal","channel":"x","time":0,"value":-90}])"));
+    const auto& s = d.skeleton();
+    const auto miss = [&](const Animation* a) {
+        const auto w = worldTransforms(s.pose(a, 0).bones);
+        const Vec2 tip = w[2].apply({20, 0});
+        return std::hypot(tip.x - w[3].x, tip.y - w[3].y);
+    };
+    // Reaches in a turned, scaled and mirrored parent, and follows an animated target.
+    CHECK_NEAR(miss(nullptr), 0);
+    CHECK_NEAR(miss(&s.animations[0]), 0);
+    const auto up = worldTransforms(s.pose(nullptr, 0).bones)[2];
+    d.execute({{"op", "set_ik"}, {"name", "reach"}, {"bendUp", false}});
+    const auto down = worldTransforms(s.pose(nullptr, 0).bones)[2];
+    CHECK_NEAR(miss(nullptr), 0);
+    CHECK(std::hypot(up.x - down.x, up.y - down.y) > 5);
+    CHECK(toJson(fromJson(toJson(s))) == toJson(s));
+    // Out of reach: straight towards the target.
+    d.execute({{"op", "set_bone"}, {"name", "goal"}, {"x", 5000}, {"y", 0}});
+    CHECK(std::isfinite(miss(nullptr)));
+    d.execute({{"op", "set_ik"}, {"name", "reach"}, {"mix", 0}});
+    CHECK_NEAR(s.pose(nullptr, 0).bones[1].rotation, 20);
+    CHECK_THROWS(d.execute({{"op", "set_ik"}, {"name", "reach"}, {"target", "hand"}}));
+    CHECK_THROWS(d.execute({{"op", "set_ik"}, {"name", "reach"}, {"bone", "body"}}));
+    d.execute({{"op", "delete_bone"}, {"name", "goal"}});
+    CHECK(s.iks.empty());
+}
+
 int main() {
     transforms();
     commands();
@@ -273,6 +309,7 @@ int main() {
     animations();
     slots();
     meshes();
+    ik();
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;
 }

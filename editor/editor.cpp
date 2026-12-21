@@ -531,6 +531,52 @@ void Editor::slotInspector() {
     ImGui::PopItemWidth();
 }
 
+void Editor::ikInspector(int bone) {
+    const Skeleton& s = doc_.skeleton();
+    ImGui::SeparatorText("IK");
+    for (size_t i = 0; i < s.iks.size(); ++i) {
+        const IkConstraint ik = s.iks[i];
+        if (ik.bone != bone) continue;
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Text("Reaches for %s", s.bones[ik.target].name.c_str());
+        bool two = ik.chain == 2, up = ik.bendUp;
+        const auto set = [&](const char* key, const Json& value, const char* mergeKey = "") {
+            execute({{"op", "set_ik"}, {"name", ik.name}, {key, value}}, mergeKey);
+        };
+        if (ImGui::Checkbox("With parent", &two)) set("chain", two ? 2 : 1);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Bend up", &up)) set("bendUp", up);
+        float mix = static_cast<float>(ik.mix);
+        if (ImGui::SliderFloat("Mix", &mix, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp)) set("mix", mix, "ik.mix");
+        if (ImGui::IsItemDeactivated()) doc_.endMerge();
+        const bool remove = ImGui::Button("Remove IK");
+        ImGui::PopID();
+        if (remove) execute({{"op", "delete_ik"}, {"name", ik.name}});
+        return;
+    }
+    if (!ImGui::Button("Add IK Target")) return;
+    // A new root bone at the tip, so that nothing moves until the target does.
+    const Bone& b = s.bones[bone];
+    const auto world = s.worldTransforms();
+    const Vec2 tip = world[bone].apply({b.length, 0});
+    std::string name = b.name + "_target";
+    for (int i = 2; s.find(name) >= 0; ++i) name = b.name + "_target" + std::to_string(i);
+    // Keep the joint on the side where it is now.
+    bool up = true;
+    if (b.parent >= 0) {
+        const Vec2 start{world[b.parent].x, world[b.parent].y}, joint{world[bone].x, world[bone].y};
+        up = (tip.x - start.x) * (joint.y - start.y) - (tip.y - start.y) * (joint.x - start.x) >= 0;
+    }
+    const std::string of = b.name;
+    const int chain = b.parent >= 0 && s.bones[b.parent].length > 0 ? 2 : 1;
+    attempt([&] {
+        doc_.executeAll(Json::array({{{"op", "create_bone"}, {"name", name}, {"x", round2(tip.x)}, {"y", round2(tip.y)}},
+                                     {{"op", "create_ik"}, {"name", name}, {"bone", of}, {"target", name}, {"chain", chain}, {"bendUp", up}}}));
+        selected_ = name;
+        tool_ = Tool::Move;
+    });
+}
+
 void Editor::meshInspector(const Slot& slot, const Attachment& a, const std::string& skin) {
     ImGui::SeparatorText("Mesh");
     const auto command = [&](const char* op) {
@@ -680,6 +726,7 @@ void Editor::inspectorPanel() {
                 execute({{"op", "set_bone"}, {"name", selected_}, {"length", std::max(length, 0.0)}},
                         selected_ + ".length");
             if (ImGui::IsItemDeactivated()) doc_.endMerge();
+            ikInspector(index);
             ImGui::PopItemWidth();
         }
     }

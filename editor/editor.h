@@ -85,6 +85,7 @@ private:
     void chatPanel();
     std::string chatContext() const;
     void slotInspector();
+    void ikInspector(int bone);
     void meshInspector(const Slot& slot, const Attachment& attachment, const std::string& skin);
     void handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
     const Attachment* shownAttachment(const Pose& pose, int slot) const;

@@ -180,6 +180,45 @@ void addSlot(Skeleton& s, const Json& json) {
         for (DrawOrderKey& k : a.drawOrders) k.order.push_back(static_cast<int>(s.slots.size()) - 1);
 }
 
+int findIk(const Skeleton& s, const std::string& name) {
+    for (size_t i = 0; i < s.iks.size(); ++i)
+        if (s.iks[i].name == name) return static_cast<int>(i);
+    return -1;
+}
+
+void readIk(const Skeleton& s, const Json& json, IkConstraint& ik) {
+    if (json.contains("bone")) ik.bone = boneOrFail(s, stringAt(json, "bone"));
+    if (json.contains("target")) ik.target = boneOrFail(s, stringAt(json, "target"));
+    if (json.contains("chain")) {
+        const double chain = numberAt(json, "chain");
+        if (chain != 1 && chain != 2) fail("'chain' must be 1 or 2");
+        ik.chain = static_cast<int>(chain);
+    }
+    if (json.contains("bendUp")) {
+        if (!json["bendUp"].is_boolean()) fail("'bendUp' must be true or false");
+        ik.bendUp = json["bendUp"];
+    }
+    if (json.contains("mix")) {
+        ik.mix = numberAt(json, "mix");
+        if (ik.mix < 0 || ik.mix > 1) fail("'mix' must be in [0, 1]");
+    }
+    if (ik.chain == 2 && s.bones[ik.bone].parent < 0) fail("a chain of 2 needs a bone with a parent");
+    const int top = ik.chain == 2 ? s.bones[ik.bone].parent : ik.bone;
+    for (int b = ik.target; b >= 0; b = s.bones[b].parent)
+        if (b == top) fail("the target must not move with the bones it controls");
+}
+
+void addIk(Skeleton& s, const Json& json) {
+    IkConstraint ik;
+    ik.name = stringAt(json, "name");
+    if (ik.name.empty()) fail("IK name must not be empty");
+    if (findIk(s, ik.name) >= 0) fail("an IK named '" + ik.name + "' already exists");
+    stringAt(json, "bone");
+    stringAt(json, "target");
+    readIk(s, json, ik);
+    s.iks.push_back(std::move(ik));
+}
+
 struct AttachmentField {
     const char* name;
     double Attachment::*member;
@@ -672,6 +711,11 @@ void deleteBone(Skeleton& s, int index) {
     }
     deleteSlots(s, [&](const Slot& slot) { return remap[slot.bone] < 0; });
     for (Slot& slot : s.slots) slot.bone = remap[slot.bone];
+    std::erase_if(s.iks, [&](const IkConstraint& ik) { return remap[ik.bone] < 0 || remap[ik.target] < 0; });
+    for (IkConstraint& ik : s.iks) {
+        ik.bone = remap[ik.bone];
+        ik.target = remap[ik.target];
+    }
     for (Skin& skin : s.skins)
         for (Skin::Entry& e : skin.entries)
             for (auto& influences : e.attachment.mesh.weights) {
@@ -726,6 +770,19 @@ void apply(Skeleton& s, const Json& command) {
         checkKeys(command, {"op", "name"});
         const std::string name = animationOrFail(s, stringAt(command, "name")).name;
         std::erase_if(s.animations, [&](const Animation& a) { return a.name == name; });
+    } else if (op == "create_ik") {
+        checkKeys(command, {"op", "name", "bone", "target", "chain", "bendUp", "mix"});
+        addIk(s, command);
+    } else if (op == "set_ik" || op == "delete_ik") {
+        const int index = findIk(s, stringAt(command, "name"));
+        if (index < 0) fail("no IK named '" + stringAt(command, "name") + "'");
+        if (op == "set_ik") {
+            checkKeys(command, {"op", "name", "bone", "target", "chain", "bendUp", "mix"});
+            readIk(s, command, s.iks[index]);
+        } else {
+            checkKeys(command, {"op", "name"});
+            s.iks.erase(s.iks.begin() + index);
+        }
     } else if (op == "create_slot") {
         checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color"});
         addSlot(s, command);
@@ -848,6 +905,13 @@ Json toJson(const Skeleton& skeleton) {
         bones.push_back(std::move(b));
     }
     Json json{{"format", "kukla"}, {"version", kVersion}, {"bones", std::move(bones)}};
+    for (const IkConstraint& ik : skeleton.iks) {
+        Json j{{"name", ik.name}, {"bone", skeleton.bones[ik.bone].name}, {"target", skeleton.bones[ik.target].name},
+               {"chain", ik.chain}};
+        if (!ik.bendUp) j["bendUp"] = false;
+        if (ik.mix != 1) j["mix"] = ik.mix;
+        json["iks"].push_back(std::move(j));
+    }
     for (const Slot& slot : skeleton.slots) {
         Json j{{"name", slot.name}, {"bone", skeleton.bones[slot.bone].name}};
         if (!slot.attachment.empty()) j["attachment"] = slot.attachment;
@@ -880,9 +944,13 @@ Skeleton fromJson(const Json& json) {
     if (!json.contains("version") || json["version"] != kVersion) fail("unsupported file version");
     if (!json.contains("bones") || !json["bones"].is_array()) fail("'bones' must be an array");
     // Refuse what this version cannot represent: saving would silently drop it.
-    checkKeys(json, {"format", "version", "bones", "slots", "skins", "animations"});
+    checkKeys(json, {"format", "version", "bones", "iks", "slots", "skins", "animations"});
     Skeleton s;
     for (const Json& b : json["bones"]) addBone(s, objectOrFail(b, "bone"), {"name", "parent"});
+    for (const Json& ik : arrayOrEmpty(json, "iks")) {
+        checkKeys(ik, {"name", "bone", "target", "chain", "bendUp", "mix"});
+        addIk(s, ik);
+    }
     for (const Json& slot : arrayOrEmpty(json, "slots")) {
         checkKeys(slot, {"name", "bone", "attachment", "blend", "color"});
         addSlot(s, slot);

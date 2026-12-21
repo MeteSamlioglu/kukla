@@ -111,7 +111,12 @@ Pose Player::pose() const {
     using Property = std::pair<int, Channel>;  // Target index and channel.
     std::map<Property, double> values;
     const auto identity = [](Channel c) { return isFactor(c) ? 1.0 : 0.0; };
-    Pose pose = skeleton_->pose(nullptr, 0);
+    Pose pose;
+    pose.bones = skeleton_->bones;
+    for (const Slot& slot : skeleton_->slots) {
+        pose.drawOrder.push_back(static_cast<int>(pose.slots.size()));
+        pose.slots.push_back({slot.color, slot.attachment, {}});
+    }
 
     for (const auto& [index, layer] : layers_) {
         std::set<Property> keyed;
@@ -181,6 +186,7 @@ Pose Player::pose() const {
     }
     for (Pose::SlotState& slot : pose.slots)
         for (double& c : slot.color) c = std::clamp(c, 0.0, 1.0);
+    for (const IkConstraint& ik : skeleton_->iks) applyIk(ik, pose.bones);
     return pose;
 }
 

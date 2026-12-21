@@ -180,6 +180,19 @@ struct Animation {
 // Requires every parent to come before its children.
 std::vector<Affine> worldTransforms(const std::vector<Bone>& bones);
 
+// Turns a bone, and with chain 2 also its parent, so that its tip reaches a target bone.
+struct IkConstraint {
+    std::string name;
+    int bone = 0;
+    int target = 0;       // Never one of the turned bones or below them.
+    int chain = 1;        // 1 or 2.
+    bool bendUp = true;   // Chain 2: which side the joint bends to.
+    double mix = 1;       // 0 leaves the animation as it is, 1 reaches fully.
+};
+
+// Turns the bones of one constraint. Lengths are exact unless a parent is stretched unevenly.
+void applyIk(const IkConstraint& ik, std::vector<Bone>& bones);
+
 struct Pose {
     std::vector<Bone> bones;
     struct SlotState {
@@ -197,6 +210,7 @@ struct Skeleton {
     std::vector<Bone> bones;
     std::vector<Slot> slots;  // In setup draw order, back to front.
     std::vector<Skin> skins{{kDefaultSkin, {}}};
+    std::vector<IkConstraint> iks;  // Applied in this order after the animation.
     std::vector<Animation> animations;
 
     int find(const std::string& name) const;  // Bone index, -1 when missing.

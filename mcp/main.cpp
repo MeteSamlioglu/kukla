@@ -35,6 +35,7 @@ constexpr const char* kInstructions =
 constexpr const char* kCommandHelp = R"(Applies a list of edit commands to a skeleton file. All or nothing. Commands:
 create_bone {name, parent?, length?, x?, y?, rotation?, scaleX?, scaleY?, shearX?, shearY?}
 set_bone {name, ...same fields except parent}, rename_bone {name, to}, delete_bone {name}
+create_ik {name, bone, target, chain? (1 or 2 bones), bendUp?, mix?} turns the bone, and its parent, so the tip reaches the target bone; animate the target. set_ik {name, ...}, delete_ik {name}
 create_slot {name, bone, attachment?, blend? (normal|additive|multiply|screen), color? [r,g,b,a]}
 set_slot {name, ...same fields}, rename_slot {name, to}, move_slot {name, to (index, 0 = back)}, delete_slot {name}
 create_skin {name}, delete_skin {name}
