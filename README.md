@@ -12,11 +12,18 @@ nlohmann/json ilk yapılandırmada resmi GitHub depolarından, sabit sürümlerl
     ctest --test-dir build --output-on-failure
     open build/Kukla.app --args "$PWD/examples/mascot.kukla.json"
 
+## Demo
+
+    build/kukla-demo examples/mascot.kukla.json
+
+Tuşlar: 1 bekleme, 2 el sallama, 3 sevinç, 4 üzüntü, C kalabalık sahne.
+
 ## Yapı
 
 - `core/`: motordan bağımsız çekirdek. Pencere ve grafik API'si bilmez.
 - `editor/`: SDL3 + Dear ImGui + OpenGL 3.3 masaüstü uygulaması.
 - `cli/`: aynı çekirdeği kullanan komut satırı aracı.
+- `demo/`: editörden bağımsız örnek oynatıcı; oyunun çekirdeği nasıl kullanacağını gösterir.
 - `mcp/`: agent'lar için MCP sunucusu (okuma, komut, poz, lint, render).
 - `tests/`: çekirdek testleri ve gizli pencerede gerçek editörü süren testler.
 
@@ -39,6 +46,12 @@ Oyun tarafında animasyon oynatma `core/player.h` içindedir: katmanlar, geçiş
 Aynı işlemler MCP ile de yapılır. Sunucu yalnızca verilen klasördeki dosyalara erişir:
 
     claude mcp add kukla -- "$PWD/build/kukla-mcp" "$PWD/examples"
+
+## Chat paneli
+
+Editördeki Chat paneli bilgisayarda kurulu Claude Code'u kendi oturumunla çalıştırır, bu yüzden
+API anahtarı gerekmez ama kullanım kendi limitinden düşer. Agent yalnızca yukarıdaki MCP araçlarını
+kullanabilir ve açık dosyanın klasörüyle sınırlıdır.
 
 ## Clean-room kuralı
 

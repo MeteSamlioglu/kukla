@@ -91,6 +91,11 @@ if(KUKLA_BUILD_EDITOR)
   add_dependencies(Kukla kukla-mcp)
   add_custom_command(TARGET Kukla POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     $<TARGET_FILE:kukla-mcp> $<TARGET_FILE_DIR:Kukla>)
+  # The runtime on its own, as a game would use it.
+  add_executable(kukla-demo demo/main.cpp)
+  target_link_libraries(kukla-demo PRIVATE kukla_core SDL3::SDL3-static)
+  target_compile_options(kukla-demo PRIVATE ${KUKLA_WARNINGS})
+
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_FOUND)
     add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/mcp_test.py
