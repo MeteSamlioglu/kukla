@@ -43,24 +43,80 @@ const Animation* Skeleton::findAnimation(const std::string& name) const {
     return nullptr;
 }
 
-std::vector<Bone> Skeleton::pose(const Animation* animation, double time) const {
-    std::vector<Bone> posed = bones;
+Pose Skeleton::pose(const Animation* animation, double time) const {
+    Pose posed;
+    posed.bones = bones;
+    for (const Slot& slot : slots) {
+        posed.drawOrder.push_back(static_cast<int>(posed.slots.size()));
+        posed.slots.push_back({slot.color, slot.attachment});
+    }
     if (!animation) return posed;
     for (const Track& track : animation->tracks) {
-        double& target = posed[track.bone].*channelMember(track.channel);
-        if (isScale(track.channel)) target *= track.sample(time);
+        double& target = isSlotChannel(track.channel)
+                             ? posed.slots[track.target].color[colorIndex(track.channel)]
+                             : posed.bones[track.target].*boneMember(track.channel);
+        if (isFactor(track.channel)) target *= track.sample(time);
         else target += track.sample(time);
     }
+    for (Pose::SlotState& slot : posed.slots)
+        for (double& c : slot.color) c = std::clamp(c, 0.0, 1.0);
+    for (const AttachmentKey& key : animation->attachments)
+        if (key.time <= time) posed.slots[key.slot].attachment = key.attachment;
+    for (const DrawOrderKey& key : animation->drawOrders)
+        if (key.time <= time) posed.drawOrder = key.order;
     return posed;
+}
+
+int Skeleton::findSlot(const std::string& name) const {
+    for (size_t i = 0; i < slots.size(); ++i)
+        if (slots[i].name == name) return static_cast<int>(i);
+    return -1;
+}
+
+const Skin* Skeleton::findSkin(const std::string& name) const {
+    for (const Skin& s : skins)
+        if (s.name == name) return &s;
+    return nullptr;
+}
+
+const Attachment* Skeleton::attachment(int slot, const std::string& name, const std::string& skin) const {
+    if (name.empty()) return nullptr;
+    if (const Skin* s = findSkin(skin))
+        if (const Attachment* a = s->find(slot, name)) return a;
+    return skins.front().find(slot, name);
+}
+
+const Attachment* Skin::find(int slot, const std::string& attachment) const {
+    for (const Entry& e : entries)
+        if (e.slot == slot && e.attachment.name == attachment) return &e.attachment;
+    return nullptr;
+}
+
+std::array<Vec2, 4> Attachment::corners() const {
+    Bone placement;
+    placement.x = x;
+    placement.y = y;
+    placement.rotation = rotation;
+    placement.scaleX = scaleX;
+    placement.scaleY = scaleY;
+    const Affine m = placement.local();
+    const double w = width / 2, h = height / 2;
+    return {m.apply({-w, -h}), m.apply({w, -h}), m.apply({w, h}), m.apply({-w, h})};
+}
+
+const char* blendName(Blend blend) {
+    static constexpr const char* names[] = {"normal", "additive", "multiply", "screen"};
+    return names[static_cast<int>(blend)];
 }
 
 const char* channelName(Channel channel) {
     static constexpr const char* names[] = {"x",      "y",      "rotation", "scaleX",
-                                            "scaleY", "shearX", "shearY"};
+                                            "scaleY", "shearX", "shearY",   "red",
+                                            "green",  "blue",   "alpha"};
     return names[static_cast<int>(channel)];
 }
 
-double Bone::*channelMember(Channel channel) {
+double Bone::*boneMember(Channel channel) {
     static constexpr double Bone::*members[] = {&Bone::x,      &Bone::y,      &Bone::rotation,
                                                 &Bone::scaleX, &Bone::scaleY, &Bone::shearX,
                                                 &Bone::shearY};
@@ -94,9 +150,9 @@ double Track::sample(double time) const {
     return a.value + (next->value - a.value) * a.curve.evaluate(t);
 }
 
-const Track* Animation::find(int bone, Channel channel) const {
+const Track* Animation::find(int target, Channel channel) const {
     for (const Track& t : tracks)
-        if (t.bone == bone && t.channel == channel) return &t;
+        if (t.target == target && t.channel == channel) return &t;
     return nullptr;
 }
 

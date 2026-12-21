@@ -31,8 +31,24 @@ Skeleton fromJson(const Json& json);
 //   {"op":"set_duration","name":"idle","duration":3}
 //   {"op":"delete_animation","name":"idle"}
 //
-// Key values are relative to the setup pose (scale: factor, others: offset).
-// Channels: x y rotation scaleX scaleY shearX shearY. A curve shapes the way to the
+//   {"op":"create_slot","name":"arm","bone":"arm","attachment":"arm","blend":"normal","color":[1,1,1,1]}
+//   {"op":"set_slot","name":"arm", ...same fields}
+//   {"op":"rename_slot","name":"arm","to":"arm_left"}
+//   {"op":"move_slot","name":"arm","to":0}       (position in the draw order, 0 is the back)
+//   {"op":"delete_slot","name":"arm"}
+//   {"op":"create_skin","name":"winter"} {"op":"delete_skin","name":"winter"}
+//   {"op":"set_attachment","slot":"arm","skin":"default","name":"arm","image":"images/arm.png",
+//    "width":40,"height":90,"x":0,"y":0,"rotation":0,"scaleX":1,"scaleY":1}   (adds or updates)
+//   {"op":"delete_attachment","slot":"arm","skin":"default","name":"arm"}
+//
+//   {"op":"set_attachment_key","animation":"idle","slot":"eye","time":1,"attachment":"closed"}
+//   {"op":"set_draw_order_key","animation":"idle","time":1,"order":["body","arm"]}
+//   {"op":"set_event","animation":"idle","time":1,"name":"step","number":0,"text":""}
+//   delete_attachment_key, delete_draw_order_key and delete_event undo those.
+//
+// Key values are relative to the setup pose (scale and color: factor, others: offset).
+// Bone channels: x y rotation scaleX scaleY shearX shearY. Slot channels, given with
+// "slot" in place of "bone": red green blue alpha. A curve shapes the way to the
 // next key: "linear", "stepped" or Bezier handles [x1,y1,x2,y2].
 //   {"op":"set_key","animation":"idle","bone":"arm","channel":"rotation",
 //    "time":0.5,"value":20,"curve":[0.4,0,0.6,1]}     (adds or replaces the key)
@@ -56,6 +72,10 @@ public:
 
     void load(const std::filesystem::path& path);
     void save(const std::filesystem::path& path);
+    // True once after another program changed the open file.
+    bool changedOnDisk();
+    // Takes over the file's content as one undoable step.
+    void reload();
     const std::filesystem::path& path() const { return path_; }
     bool dirty() const { return toJson(skeleton_) != saved_; }
 
@@ -66,6 +86,7 @@ private:
     std::vector<Skeleton> undo_, redo_;
     std::string mergeKey_;
     std::filesystem::path path_;
+    std::filesystem::file_time_type modified_{};
     Json saved_ = toJson({});
 };
 

@@ -126,6 +126,22 @@ int main(int argc, char** argv) {
     key(ImGuiKey_Delete);
     CHECK(bones().empty());
 
+    // Another program edits the open file: the editor follows, and undo brings it back.
+    withAnimation.save(path);
+    editor.open(path);
+    step();
+    Document other;
+    other.load(path);
+    other.execute({{"op", "set_bone"}, {"name", "root"}, {"length", 42}});
+    SDL_Delay(20);
+    other.save(path);
+    SDL_Delay(600);
+    step();
+    CHECK(near(bones()[0].length, 42) && !editor.document().dirty());
+    key(ImGuiKey_Z, true);
+    CHECK(near(bones()[0].length, 100));
+    std::filesystem::remove(path);
+
     // Closing with unsaved changes must not quit right away.
     editor.requestQuit();
     step();

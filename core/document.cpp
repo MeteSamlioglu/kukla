@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -116,6 +117,160 @@ Channel channelAt(const Json& json) {
     fail("unknown channel '" + name + "'");
 }
 
+int slotOrFail(const Skeleton& s, const std::string& name) {
+    const int index = s.findSlot(name);
+    if (index < 0) fail("no slot named '" + name + "'");
+    return index;
+}
+
+Skin& skinOrFail(Skeleton& s, const std::string& name) {
+    for (Skin& skin : s.skins)
+        if (skin.name == name) return skin;
+    fail("no skin named '" + name + "'");
+}
+
+// The bone or slot that a track of this channel animates.
+int targetAt(const Skeleton& s, const Json& json, Channel channel) {
+    if (isSlotChannel(channel)) {
+        if (json.contains("bone")) fail(std::string("'") + channelName(channel) + "' is a slot channel");
+        return slotOrFail(s, stringAt(json, "slot"));
+    }
+    if (json.contains("slot")) fail(std::string("'") + channelName(channel) + "' is a bone channel");
+    return boneOrFail(s, stringAt(json, "bone"));
+}
+
+std::string targetName(const Skeleton& s, const Track& t) {
+    return isSlotChannel(t.channel) ? s.slots[t.target].name : s.bones[t.target].name;
+}
+
+void readSlot(const Skeleton& s, const Json& json, Slot& slot) {
+    if (json.contains("bone")) slot.bone = boneOrFail(s, stringAt(json, "bone"));
+    if (json.contains("attachment")) slot.attachment = stringAt(json, "attachment");
+    if (json.contains("blend")) {
+        const std::string name = stringAt(json, "blend");
+        bool ok = false;
+        for (Blend b : {Blend::Normal, Blend::Additive, Blend::Multiply, Blend::Screen}) {
+            if (name != blendName(b)) continue;
+            slot.blend = b;
+            ok = true;
+        }
+        if (!ok) fail("unknown blend '" + name + "'");
+    }
+    if (json.contains("color")) {
+        const Json& c = json["color"];
+        if (!c.is_array() || c.size() != 4) fail("'color' must be [r,g,b,a]");
+        for (size_t i = 0; i < 4; ++i) {
+            if (!c[i].is_number() || !(c[i].get<double>() >= 0 && c[i].get<double>() <= 1))
+                fail("color values must be in [0, 1]");
+            slot.color[i] = c[i];
+        }
+    }
+}
+
+void addSlot(Skeleton& s, const Json& json) {
+    Slot slot;
+    slot.name = stringAt(json, "name");
+    if (slot.name.empty()) fail("slot name must not be empty");
+    if (s.findSlot(slot.name) >= 0) fail("a slot named '" + slot.name + "' already exists");
+    stringAt(json, "bone");  // Required here, optional in set_slot.
+    readSlot(s, json, slot);
+    s.slots.push_back(std::move(slot));
+    // A new slot is drawn on top in existing draw order keys as well.
+    for (Animation& a : s.animations)
+        for (DrawOrderKey& k : a.drawOrders) k.order.push_back(static_cast<int>(s.slots.size()) - 1);
+}
+
+struct AttachmentField {
+    const char* name;
+    double Attachment::*member;
+    double fallback;
+};
+constexpr AttachmentField kAttachmentFields[] = {
+    {"x", &Attachment::x, 0},           {"y", &Attachment::y, 0},
+    {"rotation", &Attachment::rotation, 0}, {"scaleX", &Attachment::scaleX, 1},
+    {"scaleY", &Attachment::scaleY, 1}, {"width", &Attachment::width, 0},
+    {"height", &Attachment::height, 0},
+};
+
+void readAttachment(const Json& json, Attachment& a) {
+    if (json.contains("image")) a.image = stringAt(json, "image");
+    for (const AttachmentField& f : kAttachmentFields)
+        if (json.contains(f.name)) a.*(f.member) = numberAt(json, f.name);
+    if (a.image.empty()) fail("'image' is required");
+    if (a.width <= 0 || a.height <= 0) fail("'width' and 'height' must be positive");
+}
+
+// Applies a new slot numbering; -1 drops the slot and everything that refers to it.
+void remapSlots(Skeleton& s, const std::vector<int>& remap) {
+    std::vector<Slot> slots(s.slots.size());
+    size_t count = 0;
+    for (size_t i = 0; i < remap.size(); ++i) {
+        if (remap[i] < 0) continue;
+        slots[remap[i]] = s.slots[i];
+        ++count;
+    }
+    slots.resize(count);
+    s.slots = std::move(slots);
+    for (Skin& skin : s.skins) {
+        std::erase_if(skin.entries, [&](const Skin::Entry& e) { return remap[e.slot] < 0; });
+        for (Skin::Entry& e : skin.entries) e.slot = remap[e.slot];
+    }
+    for (Animation& a : s.animations) {
+        std::erase_if(a.tracks, [&](const Track& t) { return isSlotChannel(t.channel) && remap[t.target] < 0; });
+        for (Track& t : a.tracks)
+            if (isSlotChannel(t.channel)) t.target = remap[t.target];
+        std::erase_if(a.attachments, [&](const AttachmentKey& k) { return remap[k.slot] < 0; });
+        for (AttachmentKey& k : a.attachments) k.slot = remap[k.slot];
+        for (DrawOrderKey& k : a.drawOrders) {
+            std::erase_if(k.order, [&](int slot) { return remap[slot] < 0; });
+            for (int& slot : k.order) slot = remap[slot];
+        }
+        if (s.slots.empty()) a.drawOrders.clear();
+    }
+}
+
+void deleteSlots(Skeleton& s, const std::function<bool(const Slot&)>& doomed) {
+    std::vector<int> remap;
+    int next = 0;
+    for (const Slot& slot : s.slots) remap.push_back(doomed(slot) ? -1 : next++);
+    remapSlots(s, remap);
+}
+
+std::vector<int> orderFrom(const Skeleton& s, const Json& json) {
+    if (!json.is_array()) fail("'order' must be an array of slot names");
+    std::vector<int> order;
+    for (const Json& name : json) {
+        if (!name.is_string()) fail("'order' must be an array of slot names");
+        const int slot = slotOrFail(s, name.get<std::string>());
+        if (std::find(order.begin(), order.end(), slot) != order.end()) fail("slot listed twice in 'order'");
+        order.push_back(slot);
+    }
+    if (order.size() != s.slots.size()) fail("'order' must list every slot");
+    return order;
+}
+
+Json orderToJson(const Skeleton& s, const std::vector<int>& order) {
+    Json names = Json::array();
+    for (int slot : order) names.push_back(s.slots[slot].name);
+    return names;
+}
+
+EventKey eventFrom(const Json& json) {
+    EventKey e{timeAt(json, "time"), stringAt(json, "name"), 0, {}};
+    if (e.name.empty()) fail("event name must not be empty");
+    if (json.contains("number")) e.number = numberAt(json, "number");
+    if (json.contains("text")) e.text = stringAt(json, "text");
+    return e;
+}
+
+// Inserts after the keys with the same or an earlier time.
+template <class K>
+void insertByTime(std::vector<K>& keys, K key) {
+    const auto at = std::upper_bound(keys.begin(), keys.end(), key.time,
+                                     [](double t, const K& k) { return t < k.time; });
+    keys.insert(at, std::move(key));
+}
+
 Animation& animationOrFail(Skeleton& s, const std::string& name) {
     for (Animation& a : s.animations)
         if (a.name == name) return a;
@@ -137,11 +292,11 @@ void insertKey(Track& track, const Key& key) {
 // Commands on keys: set_key, move_key, delete_key.
 void applyKeyCommand(Skeleton& s, const Json& command, const std::string& op) {
     Animation& animation = animationOrFail(s, stringAt(command, "animation"));
-    const int bone = boneOrFail(s, stringAt(command, "bone"));
     const Channel channel = channelAt(command);
+    const int target = targetAt(s, command, channel);
     const double time = timeAt(command, "time");
     const auto track = std::find_if(animation.tracks.begin(), animation.tracks.end(), [&](const Track& t) {
-        return t.bone == bone && t.channel == channel;
+        return t.target == target && t.channel == channel;
     });
     const auto findKey = [&]() -> Key* {
         if (track == animation.tracks.end()) return nullptr;
@@ -152,19 +307,19 @@ void applyKeyCommand(Skeleton& s, const Json& command, const std::string& op) {
     Key* existing = findKey();
 
     if (op == "set_key") {
-        checkKeys(command, {"op", "animation", "bone", "channel", "time", "value", "curve"});
+        checkKeys(command, {"op", "animation", "bone", "slot", "channel", "time", "value", "curve"});
         Key key = existing ? *existing : Key{};
         key.time = time;
         key.value = numberAt(command, "value");
         if (command.contains("curve")) key.curve = curveFrom(command["curve"]);
-        if (track == animation.tracks.end()) animation.tracks.push_back({bone, channel, {key}});
+        if (track == animation.tracks.end()) animation.tracks.push_back({target, channel, {key}});
         else insertKey(*track, key);
         animation.duration = std::max(animation.duration, time);
         return;
     }
     if (!existing) fail("no key at that time");
     if (op == "move_key") {
-        checkKeys(command, {"op", "animation", "bone", "channel", "time", "to"});
+        checkKeys(command, {"op", "animation", "bone", "slot", "channel", "time", "to"});
         const double to = timeAt(command, "to");
         if (to == time) return;
         for (const Key& k : track->keys)
@@ -175,32 +330,78 @@ void applyKeyCommand(Skeleton& s, const Json& command, const std::string& op) {
         insertKey(*track, key);
         animation.duration = std::max(animation.duration, to);
     } else {
-        checkKeys(command, {"op", "animation", "bone", "channel", "time"});
+        checkKeys(command, {"op", "animation", "bone", "slot", "channel", "time"});
         track->keys.erase(track->keys.begin() + (existing - track->keys.data()));
         if (track->keys.empty()) animation.tracks.erase(track);
     }
 }
 
+// Attachment, draw order and event keys.
+void applyDiscreteKeyCommand(Skeleton& s, const Json& command, const std::string& op) {
+    Animation& a = animationOrFail(s, stringAt(command, "animation"));
+    const double time = timeAt(command, "time");
+    size_t erased = 0;
+    if (op == "set_attachment_key" || op == "delete_attachment_key") {
+        const int slot = slotOrFail(s, stringAt(command, "slot"));
+        erased = std::erase_if(a.attachments, [&](const AttachmentKey& k) { return k.slot == slot && k.time == time; });
+        if (op == "set_attachment_key") {
+            checkKeys(command, {"op", "animation", "time", "slot", "attachment"});
+            insertByTime(a.attachments, {time, slot, stringAt(command, "attachment")});
+        } else {
+            checkKeys(command, {"op", "animation", "time", "slot"});
+        }
+    } else if (op == "set_draw_order_key" || op == "delete_draw_order_key") {
+        erased = std::erase_if(a.drawOrders, [&](const DrawOrderKey& k) { return k.time == time; });
+        if (op == "set_draw_order_key") {
+            checkKeys(command, {"op", "animation", "time", "order"});
+            if (!command.contains("order")) fail("'order' is required");
+            insertByTime(a.drawOrders, {time, orderFrom(s, command["order"])});
+        } else {
+            checkKeys(command, {"op", "animation", "time"});
+        }
+    } else {
+        const std::string name = stringAt(command, "name");
+        erased = std::erase_if(a.events, [&](const EventKey& k) { return k.time == time && k.name == name; });
+        if (op == "set_event") {
+            checkKeys(command, {"op", "animation", "time", "name", "number", "text"});
+            insertByTime(a.events, eventFrom(command));
+        } else {
+            checkKeys(command, {"op", "animation", "time", "name"});
+        }
+    }
+    if (op.starts_with("delete") && erased == 0) fail("no key at that time");
+    if (op.starts_with("set")) a.duration = std::max(a.duration, time);
+}
+
 double lastKeyTime(const Animation& animation) {
     double last = 0;
     for (const Track& t : animation.tracks) last = std::max(last, t.keys.back().time);
+    if (!animation.attachments.empty()) last = std::max(last, animation.attachments.back().time);
+    if (!animation.drawOrders.empty()) last = std::max(last, animation.drawOrders.back().time);
+    if (!animation.events.empty()) last = std::max(last, animation.events.back().time);
     return last;
+}
+
+const Json& arrayOrEmpty(const Json& json, const char* key) {
+    static const Json empty = Json::array();
+    if (!json.contains(key)) return empty;
+    if (!json[key].is_array()) fail(std::string("'") + key + "' must be an array");
+    for (const Json& item : json[key]) objectOrFail(item, key);
+    return json[key];
 }
 
 Animation animationFrom(const Skeleton& s, const Json& json) {
     objectOrFail(json, "animation");
-    checkKeys(json, {"name", "duration", "tracks"});
+    checkKeys(json, {"name", "duration", "tracks", "attachments", "drawOrders", "events"});
     Animation a;
     a.name = stringAt(json, "name");
     checkNewAnimationName(s, a.name);
     a.duration = durationAt(json);
-    if (!json.contains("tracks")) return a;
-    if (!json["tracks"].is_array()) fail("'tracks' must be an array");
-    for (const Json& t : json["tracks"]) {
-        objectOrFail(t, "track");
-        checkKeys(t, {"bone", "channel", "keys"});
-        Track track{boneOrFail(s, stringAt(t, "bone")), channelAt(t), {}};
-        if (a.find(track.bone, track.channel)) fail("duplicate track");
+    for (const Json& t : arrayOrEmpty(json, "tracks")) {
+        checkKeys(t, {"bone", "slot", "channel", "keys"});
+        const Channel channel = channelAt(t);
+        Track track{targetAt(s, t, channel), channel, {}};
+        if (a.find(track.target, track.channel)) fail("duplicate track");
         if (!t.contains("keys") || !t["keys"].is_array() || t["keys"].empty())
             fail("'keys' must be a non-empty array");
         for (const Json& k : t["keys"]) {
@@ -215,6 +416,20 @@ Animation animationFrom(const Skeleton& s, const Json& json) {
         }
         a.tracks.push_back(std::move(track));
     }
+    for (const Json& k : arrayOrEmpty(json, "attachments")) {
+        checkKeys(k, {"time", "slot", "attachment"});
+        insertByTime(a.attachments, {timeAt(k, "time"), slotOrFail(s, stringAt(k, "slot")), stringAt(k, "attachment")});
+    }
+    for (const Json& k : arrayOrEmpty(json, "drawOrders")) {
+        checkKeys(k, {"time", "order"});
+        if (!k.contains("order")) fail("'order' is required");
+        insertByTime(a.drawOrders, {timeAt(k, "time"), orderFrom(s, k["order"])});
+    }
+    for (const Json& k : arrayOrEmpty(json, "events")) {
+        checkKeys(k, {"time", "name", "number", "text"});
+        insertByTime(a.events, eventFrom(k));
+    }
+    if (lastKeyTime(a) > a.duration) fail("key after the end of animation '" + a.name + "'");
     return a;
 }
 
@@ -229,11 +444,22 @@ Json toJson(const Skeleton& s, const Animation& a) {
             if (c.type == Curve::Type::Bezier) key["curve"] = {c.x1, c.y1, c.x2, c.y2};
             keys.push_back(std::move(key));
         }
-        tracks.push_back({{"bone", s.bones[t.bone].name},
+        tracks.push_back({{isSlotChannel(t.channel) ? "slot" : "bone", targetName(s, t)},
                           {"channel", channelName(t.channel)},
                           {"keys", std::move(keys)}});
     }
-    return {{"name", a.name}, {"duration", a.duration}, {"tracks", std::move(tracks)}};
+    Json json{{"name", a.name}, {"duration", a.duration}, {"tracks", std::move(tracks)}};
+    for (const AttachmentKey& k : a.attachments)
+        json["attachments"].push_back({{"time", k.time}, {"slot", s.slots[k.slot].name}, {"attachment", k.attachment}});
+    for (const DrawOrderKey& k : a.drawOrders)
+        json["drawOrders"].push_back({{"time", k.time}, {"order", orderToJson(s, k.order)}});
+    for (const EventKey& k : a.events) {
+        Json event{{"time", k.time}, {"name", k.name}};
+        if (k.number != 0) event["number"] = k.number;
+        if (!k.text.empty()) event["text"] = k.text;
+        json["events"].push_back(std::move(event));
+    }
+    return json;
 }
 
 void addBone(Skeleton& s, const Json& json, std::initializer_list<const char*> known) {
@@ -257,9 +483,12 @@ void deleteBone(Skeleton& s, int index) {
     }
     s.bones = std::move(kept);
     for (Animation& a : s.animations) {
-        std::erase_if(a.tracks, [&](const Track& t) { return remap[t.bone] < 0; });
-        for (Track& t : a.tracks) t.bone = remap[t.bone];
+        std::erase_if(a.tracks, [&](const Track& t) { return !isSlotChannel(t.channel) && remap[t.target] < 0; });
+        for (Track& t : a.tracks)
+            if (!isSlotChannel(t.channel)) t.target = remap[t.target];
     }
+    deleteSlots(s, [&](const Slot& slot) { return remap[slot.bone] < 0; });
+    for (Slot& slot : s.slots) slot.bone = remap[slot.bone];
 }
 
 void apply(Skeleton& s, const Json& command) {
@@ -303,6 +532,71 @@ void apply(Skeleton& s, const Json& command) {
         checkKeys(command, {"op", "name"});
         const std::string name = animationOrFail(s, stringAt(command, "name")).name;
         std::erase_if(s.animations, [&](const Animation& a) { return a.name == name; });
+    } else if (op == "create_slot") {
+        checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color"});
+        addSlot(s, command);
+    } else if (op == "set_slot") {
+        checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color"});
+        readSlot(s, command, s.slots[slotOrFail(s, stringAt(command, "name"))]);
+    } else if (op == "rename_slot") {
+        checkKeys(command, {"op", "name", "to"});
+        const int slot = slotOrFail(s, stringAt(command, "name"));
+        const std::string to = stringAt(command, "to");
+        if (to == s.slots[slot].name) return;
+        if (to.empty()) fail("slot name must not be empty");
+        if (s.findSlot(to) >= 0) fail("a slot named '" + to + "' already exists");
+        s.slots[slot].name = to;
+    } else if (op == "move_slot") {
+        checkKeys(command, {"op", "name", "to"});
+        const int from = slotOrFail(s, stringAt(command, "name"));
+        const double to = numberAt(command, "to");
+        const int count = static_cast<int>(s.slots.size());
+        if (to != std::floor(to) || to < 0 || to >= count) fail("'to' must be a position in the draw order");
+        std::vector<int> order;
+        for (int i = 0; i < count; ++i)
+            if (i != from) order.push_back(i);
+        order.insert(order.begin() + static_cast<int>(to), from);
+        std::vector<int> remap(count);
+        for (int i = 0; i < count; ++i) remap[order[i]] = i;
+        remapSlots(s, remap);
+    } else if (op == "delete_slot") {
+        checkKeys(command, {"op", "name"});
+        const std::string name = s.slots[slotOrFail(s, stringAt(command, "name"))].name;
+        deleteSlots(s, [&](const Slot& slot) { return slot.name == name; });
+    } else if (op == "create_skin") {
+        checkKeys(command, {"op", "name"});
+        const std::string name = stringAt(command, "name");
+        if (name.empty()) fail("skin name must not be empty");
+        if (s.findSkin(name)) fail("a skin named '" + name + "' already exists");
+        s.skins.push_back({name, {}});
+    } else if (op == "delete_skin") {
+        checkKeys(command, {"op", "name"});
+        const std::string name = skinOrFail(s, stringAt(command, "name")).name;
+        if (name == kDefaultSkin) fail("the default skin cannot be deleted");
+        std::erase_if(s.skins, [&](const Skin& skin) { return skin.name == name; });
+    } else if (op == "set_attachment" || op == "delete_attachment") {
+        const int slot = slotOrFail(s, stringAt(command, "slot"));
+        const std::string name = stringAt(command, "name");
+        if (name.empty()) fail("attachment name must not be empty");
+        Skin& skin = skinOrFail(s, command.contains("skin") ? stringAt(command, "skin") : kDefaultSkin);
+        const auto entry = std::find_if(skin.entries.begin(), skin.entries.end(), [&](const Skin::Entry& e) {
+            return e.slot == slot && e.attachment.name == name;
+        });
+        if (op == "delete_attachment") {
+            checkKeys(command, {"op", "slot", "skin", "name"});
+            if (entry == skin.entries.end()) fail("no attachment named '" + name + "'");
+            skin.entries.erase(entry);
+            return;
+        }
+        checkKeys(command, {"op", "slot", "skin", "name", "image", "x", "y", "rotation", "scaleX", "scaleY", "width", "height"});
+        Attachment a = entry == skin.entries.end() ? Attachment{} : entry->attachment;
+        a.name = name;
+        readAttachment(command, a);
+        if (entry == skin.entries.end()) skin.entries.push_back({slot, a});
+        else entry->attachment = a;
+    } else if (op == "set_attachment_key" || op == "delete_attachment_key" || op == "set_draw_order_key" ||
+               op == "delete_draw_order_key" || op == "set_event" || op == "delete_event") {
+        applyDiscreteKeyCommand(s, command, op);
     } else if (op == "set_key" || op == "move_key" || op == "delete_key") {
         applyKeyCommand(s, command, op);
     } else {
@@ -325,6 +619,24 @@ Json toJson(const Skeleton& skeleton) {
         bones.push_back(std::move(b));
     }
     Json json{{"format", "kukla"}, {"version", kVersion}, {"bones", std::move(bones)}};
+    for (const Slot& slot : skeleton.slots) {
+        Json j{{"name", slot.name}, {"bone", skeleton.bones[slot.bone].name}};
+        if (!slot.attachment.empty()) j["attachment"] = slot.attachment;
+        if (slot.blend != Blend::Normal) j["blend"] = blendName(slot.blend);
+        if (slot.color != Color{1, 1, 1, 1}) j["color"] = slot.color;
+        json["slots"].push_back(std::move(j));
+    }
+    for (const Skin& skin : skeleton.skins) {
+        if (skin.name == kDefaultSkin && skin.entries.empty()) continue;
+        Json attachments = Json::array();
+        for (const Skin::Entry& e : skin.entries) {
+            Json j{{"slot", skeleton.slots[e.slot].name}, {"name", e.attachment.name}, {"image", e.attachment.image}};
+            for (const AttachmentField& f : kAttachmentFields)
+                if (e.attachment.*(f.member) != f.fallback) j[f.name] = e.attachment.*(f.member);
+            attachments.push_back(std::move(j));
+        }
+        json["skins"].push_back({{"name", skin.name}, {"attachments", std::move(attachments)}});
+    }
     if (!skeleton.animations.empty()) {
         Json& animations = json["animations"] = Json::array();
         for (const Animation& a : skeleton.animations) animations.push_back(toJson(skeleton, a));
@@ -338,13 +650,33 @@ Skeleton fromJson(const Json& json) {
     if (!json.contains("version") || json["version"] != kVersion) fail("unsupported file version");
     if (!json.contains("bones") || !json["bones"].is_array()) fail("'bones' must be an array");
     // Refuse what this version cannot represent: saving would silently drop it.
-    checkKeys(json, {"format", "version", "bones", "animations"});
+    checkKeys(json, {"format", "version", "bones", "slots", "skins", "animations"});
     Skeleton s;
     for (const Json& b : json["bones"]) addBone(s, objectOrFail(b, "bone"), {"name", "parent"});
-    if (json.contains("animations")) {
-        if (!json["animations"].is_array()) fail("'animations' must be an array");
-        for (const Json& a : json["animations"]) s.animations.push_back(animationFrom(s, a));
+    for (const Json& slot : arrayOrEmpty(json, "slots")) {
+        checkKeys(slot, {"name", "bone", "attachment", "blend", "color"});
+        addSlot(s, slot);
     }
+    for (const Json& j : arrayOrEmpty(json, "skins")) {
+        checkKeys(j, {"name", "attachments"});
+        const std::string name = stringAt(j, "name");
+        if (name.empty()) fail("skin name must not be empty");
+        if (name != kDefaultSkin) {
+            if (s.findSkin(name)) fail("a skin named '" + name + "' already exists");
+            s.skins.push_back({name, {}});
+        }
+        Skin& skin = skinOrFail(s, name);
+        for (const Json& a : arrayOrEmpty(j, "attachments")) {
+            checkKeys(a, {"slot", "name", "image", "x", "y", "rotation", "scaleX", "scaleY", "width", "height"});
+            Skin::Entry entry{slotOrFail(s, stringAt(a, "slot")), {}};
+            entry.attachment.name = stringAt(a, "name");
+            if (entry.attachment.name.empty()) fail("attachment name must not be empty");
+            if (skin.find(entry.slot, entry.attachment.name)) fail("duplicate attachment");
+            readAttachment(a, entry.attachment);
+            skin.entries.push_back(std::move(entry));
+        }
+    }
+    for (const Json& a : arrayOrEmpty(json, "animations")) s.animations.push_back(animationFrom(s, a));
     return s;
 }
 
@@ -397,6 +729,23 @@ void Document::load(const std::filesystem::path& path) {
     skeleton_ = std::move(loaded);
     saved_ = toJson(skeleton_);
     path_ = path;
+    changedOnDisk();
+}
+
+bool Document::changedOnDisk() {
+    std::error_code ec;
+    const auto modified = std::filesystem::last_write_time(path_, ec);
+    if (path_.empty() || ec || modified == modified_) return false;
+    modified_ = modified;
+    return true;
+}
+
+void Document::reload() {
+    std::ifstream in(path_);
+    if (!in) fail("cannot open " + path_.string());
+    Skeleton loaded = fromJson(Json::parse(in));
+    saved_ = toJson(loaded);
+    commit(std::move(loaded), {});
 }
 
 void Document::save(const std::filesystem::path& path) {
@@ -414,6 +763,7 @@ void Document::save(const std::filesystem::path& path) {
     std::filesystem::rename(temp, path);
     saved_ = json;
     path_ = path;
+    changedOnDisk();  // Remember our own write.
 }
 
 }  // namespace kukla

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "document.h"
+#include "images.h"
 
 struct SDL_Window;
 
@@ -22,6 +23,9 @@ public:
     explicit Editor(SDL_Window* window);
 
     void open(const std::filesystem::path& path);
+    // Draws only the character over the whole window: `frames` poses side by side, evenly
+    // spread over the shown animation, or the current pose when frames is 1.
+    void drawRender(int frames);
     void draw();         // Call once per frame, inside an ImGui frame.
     void requestQuit();  // Asks about unsaved changes first.
     bool shouldQuit() const { return quit_; }
@@ -38,7 +42,7 @@ public:
     ImVec2 worldToScreen(Vec2 world) const;
 
 private:
-    enum class Dialog { Open, Save };
+    enum class Dialog { Open, Save, Image };
     // Shared with SDL's file dialog callback, which may outlive the editor.
     struct DialogResult {
         std::mutex mutex;
@@ -66,7 +70,16 @@ private:
     void menuBar();
     void dockspace();
     const Animation* animation() const { return doc_.skeleton().findAnimation(animation_); }
-    std::vector<Bone> posedBones() const { return doc_.skeleton().pose(animation(), time_); }
+    Pose currentPose() const { return doc_.skeleton().pose(animation(), time_); }
+    Json keyCommand(const char* op) const;  // Addresses the selected key.
+    int targetIndex(const std::string& name, Channel channel) const;
+    void watchFile();
+    void addImage(const std::filesystem::path& path);
+    void slotsPanel();
+    void slotInspector();
+    const Attachment* shownAttachment(const Pose& pose, int slot) const;
+    void drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world);
+    int slotAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const;
     void advanceTime();
     void timelinePanel();
     void timelineToolbar();
@@ -77,7 +90,7 @@ private:
     void inspectorPanel();
     void viewportPanel();
     void drawSkeleton(ImDrawList* list, const std::vector<Bone>& bones, const std::vector<Affine>& world, int hovered) const;
-    void fitView(const std::vector<Bone>& bones, const std::vector<Affine>& world);
+    void fitView(const Pose& pose, const std::vector<Affine>& world);
     void handleTool(const std::vector<Bone>& bones, const std::vector<Affine>& world, int hovered, bool viewHovered);
     void modals();
     void updateTitle();
@@ -88,6 +101,10 @@ private:
     SDL_Window* window_;
     Document doc_;
     std::string selected_;
+    std::string selectedSlot_;  // When set, Properties shows this slot instead of the bone.
+    std::string skin_ = kDefaultSkin;
+    ImageCache images_;
+    double watched_ = 0;
     Tool tool_ = Tool::Select;
     bool quit_ = false;
 
@@ -110,7 +127,7 @@ private:
     float rulerX_ = 0, rulerY_ = 0, rulerWidth_ = 1;
     double rulerDuration_ = 1;
     struct KeyRef {
-        std::string bone;
+        std::string target;  // Bone or slot name, depending on the channel.
         Channel channel = Channel::Rotation;
         double time = 0;
     };

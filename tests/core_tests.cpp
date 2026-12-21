@@ -91,7 +91,7 @@ static void files() {
     CHECK(e.skeleton().bones.size() == 1);
 
     CHECK_THROWS(fromJson(Json::parse(R"({"format":"kukla","version":2,"bones":[]})")));
-    CHECK_THROWS(fromJson(Json::parse(R"({"format":"kukla","version":1,"bones":[],"slots":[]})")));
+    CHECK_THROWS(fromJson(Json::parse(R"({"format":"kukla","version":1,"bones":[],"meshes":[]})")));
     // A child listed before its parent.
     CHECK_THROWS(fromJson(Json::parse(
         R"({"format":"kukla","version":1,"bones":[{"name":"b","parent":"a"},{"name":"a"}]})")));
@@ -118,12 +118,12 @@ static void animations() {
         {"op":"set_key","animation":"idle","bone":"b","channel":"x","time":0,"value":7}])"));
     const auto at = [&](double t) { return d.skeleton().pose(d.skeleton().findAnimation("idle"), t); };
     CHECK_NEAR(d.skeleton().animations[0].duration, 1.5);
-    CHECK_NEAR(at(0)[0].rotation, 30);
-    CHECK_NEAR(at(1)[0].rotation, 40);
-    CHECK_NEAR(at(9)[0].rotation, 50);
-    CHECK_NEAR(at(0.99)[0].scaleX, 1);
-    CHECK_NEAR(at(1)[0].scaleX, 6);
-    CHECK_NEAR(d.skeleton().pose(nullptr, 1)[0].rotation, 10);
+    CHECK_NEAR(at(0).bones[0].rotation, 30);
+    CHECK_NEAR(at(1).bones[0].rotation, 40);
+    CHECK_NEAR(at(9).bones[0].rotation, 50);
+    CHECK_NEAR(at(0.99).bones[0].scaleX, 1);
+    CHECK_NEAR(at(1).bones[0].scaleX, 6);
+    CHECK_NEAR(d.skeleton().pose(nullptr, 1).bones[0].rotation, 10);
     CHECK(toJson(fromJson(toJson(d.skeleton()))) == toJson(d.skeleton()));
 
     const auto fails = [&](const char* command) { CHECK_THROWS(d.execute(Json::parse(command))); };
@@ -142,8 +142,62 @@ static void animations() {
     // Deleting a bone drops its tracks and keeps the others pointing at the right bone.
     d.execute({{"op", "delete_bone"}, {"name", "a"}});
     CHECK(d.skeleton().animations[0].tracks.size() == 1);
-    CHECK(d.skeleton().animations[0].tracks[0].bone == 0);
-    CHECK_NEAR(at(0)[0].x, 7);
+    CHECK(d.skeleton().animations[0].tracks[0].target == 0);
+    CHECK_NEAR(at(0).bones[0].x, 7);
+}
+
+static void slots() {
+    Document d;
+    d.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"root"},{"op":"create_bone","name":"arm","parent":"root","x":10,"rotation":90},
+        {"op":"create_slot","name":"body","bone":"root","attachment":"body","color":[1,0.5,1,1]},
+        {"op":"create_slot","name":"arm","bone":"arm"},
+        {"op":"create_slot","name":"hat","bone":"root"},
+        {"op":"create_skin","name":"winter"},
+        {"op":"set_attachment","slot":"body","name":"body","image":"a.png","width":10,"height":4,"x":1,"rotation":90},
+        {"op":"set_attachment","slot":"body","name":"body","skin":"winter","image":"b.png","width":10,"height":4},
+        {"op":"create_animation","name":"a","duration":2},
+        {"op":"set_key","animation":"a","slot":"body","channel":"green","time":0,"value":0.5},
+        {"op":"set_key","animation":"a","slot":"hat","channel":"alpha","time":0,"value":0.25},
+        {"op":"set_attachment_key","animation":"a","slot":"body","time":1,"attachment":""},
+        {"op":"set_draw_order_key","animation":"a","time":1,"order":["hat","body","arm"]},
+        {"op":"set_event","animation":"a","time":1,"name":"step","number":2}])"));
+    const auto& s = d.skeleton();
+    const auto at = [&](double t) { return s.pose(&s.animations[0], t); };
+    CHECK_NEAR(at(0).slots[0].color[1], 0.25);
+    CHECK(at(0.9).slots[0].attachment == "body" && at(1).slots[0].attachment.empty());
+    CHECK((at(0.9).drawOrder == std::vector<int>{0, 1, 2}) && (at(1).drawOrder == std::vector<int>{2, 0, 1}));
+    CHECK(s.attachment(0, "body", "winter")->image == "b.png");
+    CHECK(s.attachment(0, "body", "missing")->image == "a.png");
+    CHECK(!s.attachment(1, "body", "winter"));
+    // 10 wide, 4 high, turned 90 degrees around (1, 0).
+    const Vec2 corner = s.attachment(0, "body", "")->corners()[0];
+    CHECK_NEAR(corner.x, 3);
+    CHECK_NEAR(corner.y, -5);
+    CHECK(toJson(fromJson(toJson(s))) == toJson(s));
+
+    // Reordering slots must not change what each reference means.
+    d.execute({{"op", "move_slot"}, {"name", "hat"}, {"to", 0}});
+    CHECK(s.slots[0].name == "hat" && s.slots[1].name == "body");
+    CHECK_NEAR(at(0).slots[0].color[3], 0.25);
+    CHECK_NEAR(at(0).slots[1].color[1], 0.25);
+    CHECK((at(1).drawOrder == std::vector<int>{0, 1, 2}));
+    CHECK(s.attachment(1, "body", "")->image == "a.png");
+
+    const auto fails = [&](const char* command) { CHECK_THROWS(d.execute(Json::parse(command))); };
+    fails(R"({"op":"set_draw_order_key","animation":"a","time":0,"order":["hat"]})");
+    fails(R"({"op":"set_draw_order_key","animation":"a","time":0,"order":["hat","hat","arm"]})");
+    fails(R"({"op":"set_key","animation":"a","bone":"root","channel":"red","time":0,"value":1})");
+    fails(R"({"op":"set_attachment","slot":"arm","name":"x","image":"x.png"})");
+    fails(R"({"op":"set_slot","name":"arm","color":[1,1,1,2]})");
+    fails(R"({"op":"delete_skin","name":"default"})");
+    fails(R"({"op":"set_duration","name":"a","duration":0.5})");
+    fails(R"({"op":"delete_event","animation":"a","time":0,"name":"step"})");
+
+    // Deleting a bone takes its slots along.
+    d.execute({{"op", "delete_bone"}, {"name", "arm"}});
+    CHECK(s.slots.size() == 2 && (at(1).drawOrder == std::vector<int>{0, 1}));
+    CHECK(toJson(fromJson(toJson(s))) == toJson(s));
 }
 
 int main() {
@@ -152,6 +206,7 @@ int main() {
     merging();
     files();
     animations();
+    slots();
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;
 }

@@ -62,7 +62,7 @@ if(KUKLA_BUILD_EDITOR)
     ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
   target_link_libraries(imgui_sdl3 PUBLIC SDL3::SDL3-static OpenGL::GL)
 
-  add_library(kukla_ui STATIC editor/editor.cpp editor/platform.cpp)
+  add_library(kukla_ui STATIC editor/editor.cpp editor/images.cpp editor/platform.cpp)
   target_include_directories(kukla_ui PUBLIC editor)
   target_link_libraries(kukla_ui PUBLIC kukla_core imgui_sdl3)
   target_compile_options(kukla_ui PRIVATE ${KUKLA_WARNINGS})

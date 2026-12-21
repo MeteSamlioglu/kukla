@@ -54,8 +54,8 @@ void Editor::editBone(const std::vector<std::pair<Channel, double>>& values,
     playing_ = false;
     Json commands = Json::array();
     for (const auto& [channel, value] : values) {
-        const double setup = doc_.skeleton().bones[index].*channelMember(channel);
-        if (isScale(channel) && setup == 0) {
+        const double setup = doc_.skeleton().bones[index].*boneMember(channel);
+        if (isFactor(channel) && setup == 0) {
             error_ = "The setup scale is 0, so it cannot be animated.";
             return;
         }
@@ -64,10 +64,22 @@ void Editor::editBone(const std::vector<std::pair<Channel, double>>& values,
                             {"bone", selected_},
                             {"channel", channelName(channel)},
                             {"time", time_},
-                            {"value", isScale(channel) ? value / setup : value - setup}});
+                            {"value", isFactor(channel) ? value / setup : value - setup}});
     }
     // The time is part of the key so that edits at different times undo separately.
     attempt([&] { doc_.executeAll(commands, mergeKey + "@" + std::to_string(time_)); });
+}
+
+Json Editor::keyCommand(const char* op) const {
+    return {{"op", op},
+            {"animation", animation_},
+            {isSlotChannel(key_->channel) ? "slot" : "bone", key_->target},
+            {"channel", channelName(key_->channel)},
+            {"time", key_->time}};
+}
+
+int Editor::targetIndex(const std::string& name, Channel channel) const {
+    return isSlotChannel(channel) ? doc_.skeleton().findSlot(name) : doc_.skeleton().find(name);
 }
 
 void Editor::undo() {
@@ -101,6 +113,11 @@ void Editor::createChild() {
 }
 
 void Editor::deleteSelected() {
+    if (!selectedSlot_.empty()) {
+        execute({{"op", "delete_slot"}, {"name", selectedSlot_}});
+        selectedSlot_.clear();
+        return;
+    }
     const int index = doc_.skeleton().find(selected_);
     if (index < 0) return;
     const int parent = doc_.skeleton().bones[index].parent;
@@ -115,6 +132,9 @@ void Editor::open(const std::filesystem::path& path) {
     doc_.load(path);
     fitFrames_ = 3;
     selected_.clear();
+    selectedSlot_.clear();
+    skin_ = kDefaultSkin;
+    images_.clear();
     showAnimation({});
 }
 
@@ -123,7 +143,9 @@ void Editor::showDialog(Dialog dialog) {
         std::shared_ptr<DialogResult> result;
         Dialog dialog;
     };
-    static constexpr SDL_DialogFileFilter filters[] = {{"Kukla skeleton", "json"}};
+    static constexpr SDL_DialogFileFilter skeletons[] = {{"Kukla skeleton", "json"}};
+    static constexpr SDL_DialogFileFilter pictures[] = {{"PNG image", "png"}};
+    const auto* filters = dialog == Dialog::Image ? pictures : skeletons;
     const auto callback = [](void* data, const char* const* files, int) {
         const std::unique_ptr<Request> request(static_cast<Request*>(data));
         const std::lock_guard lock(request->result->mutex);
@@ -134,7 +156,7 @@ void Editor::showDialog(Dialog dialog) {
         }
     };
     auto* request = new Request{dialog_, dialog};
-    if (dialog == Dialog::Open)
+    if (dialog != Dialog::Save)
         SDL_ShowOpenFileDialog(callback, request, window_, filters, 1, nullptr, false);
     else
         SDL_ShowSaveFileDialog(callback, request, window_, filters, 1, nullptr);
@@ -150,6 +172,7 @@ void Editor::pollDialog() {
     if (!path) return;
     attempt([&] {
         if (path->first == Dialog::Open) open(path->second);
+        else if (path->first == Dialog::Image) addImage(path->second);
         else doc_.save(path->second);
     });
 }
@@ -157,6 +180,40 @@ void Editor::pollDialog() {
 void Editor::save() {
     if (doc_.path().empty()) showDialog(Dialog::Save);
     else attempt([&] { doc_.save(doc_.path()); });
+}
+
+void Editor::watchFile() {
+    // Lets an agent edit the file while it is open here.
+    if (ImGui::GetTime() - watched_ < 0.5 || dragging_ || keyDragging_) return;
+    watched_ = ImGui::GetTime();
+    if (!doc_.changedOnDisk()) return;
+    if (doc_.dirty())
+        error_ = "The file was changed by another program.\nSaving here will overwrite that change.";
+    else
+        attempt([&] { doc_.reload(); });
+}
+
+void Editor::addImage(const std::filesystem::path& path) {
+    const Skeleton& s = doc_.skeleton();
+    if (doc_.path().empty()) throw std::runtime_error("Save the skeleton first: image paths are relative to it.");
+    if (s.bones.empty()) throw std::runtime_error("Create a bone first.");
+    const ImageCache::Image& image = images_.get(path);
+    if (!image.texture) throw std::runtime_error("cannot load " + path.string());
+
+    const int bone = std::max(s.find(selected_), 0);
+    const std::string base = path.stem().string();
+    std::string name = base;
+    for (int i = 2; s.findSlot(name) >= 0; ++i) name = base + std::to_string(i);
+    // Upright in the setup pose, whatever the bone's rotation.
+    const Affine world = s.worldTransforms()[bone];
+    const double upright = -std::atan2(world.c, world.a) * kDegrees;
+    const auto folder = std::filesystem::absolute(doc_.path()).parent_path();
+    doc_.executeAll(Json::array(
+        {{{"op", "create_slot"}, {"name", name}, {"bone", s.bones[bone].name}, {"attachment", base}},
+         {{"op", "set_attachment"}, {"slot", name}, {"name", base},
+          {"image", std::filesystem::proximate(path, folder).generic_string()},
+          {"rotation", round2(upright)}, {"width", image.width}, {"height", image.height}}}));
+    selectedSlot_ = name;
 }
 
 void Editor::confirmDiscard(std::function<void()> next) {
@@ -173,11 +230,13 @@ void Editor::requestQuit() {
 
 void Editor::draw() {
     pollDialog();
+    watchFile();
     advanceTime();
     shortcuts();
     menuBar();
     dockspace();
     treePanel();
+    slotsPanel();
     inspectorPanel();
     viewportPanel();
     timelinePanel();
@@ -198,11 +257,7 @@ void Editor::shortcuts() {
     if (dragging_) return;
     if (chord(ImGuiKey_Delete) || chord(ImGuiKey_Backspace)) {
         if (key_) {
-            execute({{"op", "delete_key"},
-                     {"animation", animation_},
-                     {"bone", key_->bone},
-                     {"channel", channelName(key_->channel)},
-                     {"time", key_->time}});
+            execute(keyCommand("delete_key"));
             key_.reset();
         } else {
             deleteSelected();
@@ -263,6 +318,7 @@ void Editor::dockspace() {
         ImGui::DockBuilderDockWindow("Viewport", center);
         ImGui::DockBuilderDockWindow("Timeline", timeline);
         ImGui::DockBuilderDockWindow("Tree", right);
+        ImGui::DockBuilderDockWindow("Slots", right);
         ImGui::DockBuilderDockWindow("Properties", bottom);
         ImGui::DockBuilderFinish(id);
     }
@@ -332,6 +388,7 @@ void Editor::treeNode(int index) {
     const bool open = ImGui::TreeNodeEx("bone", flags, "%s", bone.name.c_str());
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         selected_ = bone.name;
+        selectedSlot_.clear();
         key_.reset();
     }
     if (open) {
@@ -342,13 +399,138 @@ void Editor::treeNode(int index) {
     ImGui::PopID();
 }
 
+void Editor::slotsPanel() {
+    if (ImGui::Begin("Slots")) {
+        const Skeleton& s = doc_.skeleton();
+        if (ImGui::Button("Add Image...")) showDialog(Dialog::Image);
+        const int current = s.findSlot(selectedSlot_);
+        ImGui::BeginDisabled(current < 0);
+        ImGui::SameLine();
+        if (ImGui::ArrowButton("forward", ImGuiDir_Up) && current + 1 < static_cast<int>(s.slots.size()))
+            execute({{"op", "move_slot"}, {"name", selectedSlot_}, {"to", current + 1}});
+        ImGui::SameLine();
+        if (ImGui::ArrowButton("backward", ImGuiDir_Down) && current > 0)
+            execute({{"op", "move_slot"}, {"name", selectedSlot_}, {"to", current - 1}});
+        ImGui::EndDisabled();
+        if (!s.findSkin(skin_)) skin_ = kDefaultSkin;
+        if (s.skins.size() > 1) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##skin", skin_.c_str())) {
+                for (const Skin& skin : s.skins)
+                    if (ImGui::Selectable(skin.name.c_str(), skin.name == skin_)) skin_ = skin.name;
+                ImGui::EndCombo();
+            }
+        }
+        ImGui::Separator();
+        // Front to back, like layers in a paint program.
+        const std::vector<int> order = currentPose().drawOrder;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            const Slot& slot = s.slots[*it];
+            ImGui::PushID(*it);
+            if (ImGui::Selectable(slot.name.c_str(), slot.name == selectedSlot_)) {
+                selectedSlot_ = slot.name;
+                selected_ = s.bones[slot.bone].name;
+                key_.reset();
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::End();
+}
+
+void Editor::slotInspector() {
+    const int index = doc_.skeleton().findSlot(selectedSlot_);
+    const Slot slot = doc_.skeleton().slots[index];
+    const Pose pose = currentPose();
+    ImGui::PushItemWidth(-90);
+    ImGui::SeparatorText(slot.name.c_str());
+
+    if (ImGui::BeginCombo("Bone", doc_.skeleton().bones[slot.bone].name.c_str())) {
+        for (size_t i = 0; i < pose.bones.size(); ++i)
+            if (ImGui::Selectable(pose.bones[i].name.c_str(), static_cast<int>(i) == slot.bone))
+                execute({{"op", "set_slot"}, {"name", slot.name}, {"bone", pose.bones[i].name}});
+        ImGui::EndCombo();
+    }
+    int blend = static_cast<int>(slot.blend);
+    if (ImGui::Combo("Blend", &blend, "Normal\0Additive\0Multiply\0Screen\0"))
+        execute({{"op", "set_slot"}, {"name", slot.name}, {"blend", blendName(static_cast<Blend>(blend))}});
+
+    ImGui::SeparatorText(animation() ? "Pose (edits set keys)" : "Setup pose");
+    const std::string shown = pose.slots[index].attachment;
+    if (ImGui::BeginCombo("Image", shown.empty() ? "(none)" : shown.c_str())) {
+        std::vector<std::string> names{""};
+        for (const Skin& skin : doc_.skeleton().skins)
+            for (const Skin::Entry& e : skin.entries)
+                if (e.slot == index && std::find(names.begin(), names.end(), e.attachment.name) == names.end())
+                    names.push_back(e.attachment.name);
+        for (const std::string& name : names) {
+            if (!ImGui::Selectable(name.empty() ? "(none)" : name.c_str(), name == shown)) continue;
+            if (animation())
+                execute({{"op", "set_attachment_key"}, {"animation", animation_}, {"slot", slot.name},
+                         {"time", time_}, {"attachment", name}});
+            else
+                execute({{"op", "set_slot"}, {"name", slot.name}, {"attachment", name}});
+        }
+        ImGui::EndCombo();
+    }
+    float color[4];
+    for (int i = 0; i < 4; ++i) color[i] = static_cast<float>(pose.slots[index].color[i]);
+    if (ImGui::ColorEdit4("Color", color, ImGuiColorEditFlags_AlphaPreviewHalf)) {
+        const std::string mergeKey = "slot.color." + slot.name + "@" + std::to_string(time_);
+        if (!animation()) {
+            execute({{"op", "set_slot"}, {"name", slot.name},
+                     {"color", {color[0], color[1], color[2], color[3]}}}, mergeKey);
+        } else {
+            playing_ = false;
+            Json commands = Json::array();
+            for (const Channel c : {Channel::Red, Channel::Green, Channel::Blue, Channel::Alpha}) {
+                const int i = colorIndex(c);
+                if (std::abs(color[i] - pose.slots[index].color[i]) < 1e-6) continue;
+                // Keys are factors, so a channel that is 0 in the setup pose stays 0.
+                if (slot.color[i] == 0) continue;
+                commands.push_back({{"op", "set_key"}, {"animation", animation_}, {"slot", slot.name},
+                                    {"channel", channelName(c)}, {"time", time_},
+                                    {"value", color[i] / slot.color[i]}});
+            }
+            attempt([&] { doc_.executeAll(commands, mergeKey); });
+        }
+    }
+    if (ImGui::IsItemDeactivated()) doc_.endMerge();
+
+    if (const Attachment* found = shownAttachment(pose, index)) {
+        const Attachment a = *found;
+        const Skin* skin = doc_.skeleton().findSkin(skin_);
+        const std::string owner = skin && skin->find(index, a.name) ? skin_ : kDefaultSkin;
+        ImGui::SeparatorText("Image placement");
+        const auto field = [&](const char* label, const char* key, double value, float speed) {
+            if (ImGui::DragScalar(label, ImGuiDataType_Double, &value, speed, nullptr, nullptr, "%.2f") &&
+                std::isfinite(value))
+                execute({{"op", "set_attachment"}, {"slot", slot.name}, {"skin", owner}, {"name", a.name}, {key, value}},
+                        std::string("attachment.") + key);
+            if (ImGui::IsItemDeactivated()) doc_.endMerge();
+        };
+        field("X", "x", a.x, 0.5f);
+        field("Y", "y", a.y, 0.5f);
+        field("Rotation", "rotation", a.rotation, 0.5f);
+        field("Scale X", "scaleX", a.scaleX, 0.01f);
+        field("Scale Y", "scaleY", a.scaleY, 0.01f);
+        const std::filesystem::path path = doc_.path().parent_path() / a.image;
+        if (!images_.get(path).texture) ImGui::TextWrapped("Cannot load %s", a.image.c_str());
+    }
+    ImGui::PopItemWidth();
+}
+
 void Editor::inspectorPanel() {
     if (ImGui::Begin("Properties")) {
         const int index = doc_.skeleton().find(selected_);
-        if (index < 0) {
+        if (doc_.skeleton().findSlot(selectedSlot_) < 0) selectedSlot_.clear();
+        if (!selectedSlot_.empty()) {
+            slotInspector();
+        } else if (index < 0) {
             ImGui::TextDisabled("Select a bone to edit it.");
         } else {
-            const Bone bone = posedBones()[index];
+            const Bone bone = currentPose().bones[index];
             if (renameFor_ != bone.name) {
                 renameFor_ = bone.name;
                 renameText_ = bone.name;
@@ -367,7 +549,7 @@ void Editor::inspectorPanel() {
                 return changed && std::isfinite(value);
             };
             const auto field = [&](const char* label, Channel channel, float speed) {
-                double value = bone.*channelMember(channel);
+                double value = bone.*boneMember(channel);
                 if (drag(label, value, speed))
                     editBone({{channel, value}}, selected_ + "." + channelName(channel));
                 if (ImGui::IsItemDeactivated()) doc_.endMerge();
@@ -510,7 +692,8 @@ void Editor::dopesheet(const Animation& a) {
     rulerWidth_ = std::max(ImGui::GetContentRegionAvail().x - labelWidth - padding, 50.0f);
     // Keep the scale fixed while a key is dragged past the end and extends the animation.
     if (!keyDragging_) rulerDuration_ = a.duration;
-    const float bottom = origin.y + rowHeight * static_cast<float>(a.tracks.size() + 1);
+    const bool discrete = !a.attachments.empty() || !a.drawOrders.empty() || !a.events.empty();
+    const float bottom = origin.y + rowHeight * static_cast<float>(a.tracks.size() + 1 + (discrete ? 1 : 0));
     const auto toTime = [&](float x) {
         return std::max(0.0, std::round((x - rulerX_) / rulerWidth_ * rulerDuration_ * 100) / 100);
     };
@@ -534,21 +717,24 @@ void Editor::dopesheet(const Animation& a) {
 
     for (size_t row = 0; row < a.tracks.size(); ++row) {
         const Track& track = a.tracks[row];
-        const std::string& bone = doc_.skeleton().bones[track.bone].name;
+        const bool ofSlot = isSlotChannel(track.channel);
+        const std::string target =
+            ofSlot ? doc_.skeleton().slots[track.target].name : doc_.skeleton().bones[track.target].name;
+        const auto selectTarget = [&] { (ofSlot ? selectedSlot_ : (selectedSlot_.clear(), selected_)) = target; };
         const float y = origin.y + rowHeight * static_cast<float>(row + 1);
-        if (bone == selected_)
+        if (target == (ofSlot ? selectedSlot_ : selected_))
             list->AddRectFilled({origin.x, y}, {rulerX_ + rulerWidth_ + padding, y + rowHeight},
                                 IM_COL32(255, 190, 70, 22));
         ImGui::PushID(static_cast<int>(row));
         ImGui::SetCursorScreenPos({origin.x, y});
-        if (ImGui::InvisibleButton("label", {labelWidth - padding, rowHeight})) selected_ = bone;
+        if (ImGui::InvisibleButton("label", {labelWidth - padding, rowHeight})) selectTarget();
         list->PushClipRect({origin.x, y}, {origin.x + labelWidth - padding, y + rowHeight}, true);
         list->AddText({origin.x + 4, y + 2}, ImGui::GetColorU32(ImGuiCol_Text),
-                      (bone + "  " + channelName(track.channel)).c_str());
+                      (target + "  " + channelName(track.channel)).c_str());
         list->PopClipRect();
         for (size_t i = 0; i < track.keys.size(); ++i) {
             const double time = track.keys[i].time;
-            const bool selected = key_ && key_->bone == bone && key_->channel == track.channel &&
+            const bool selected = key_ && key_->target == target && key_->channel == track.channel &&
                                   key_->time == time;
             const float x = timelineToScreen(time).x;
             ImGui::PushID(static_cast<int>(i));
@@ -556,8 +742,8 @@ void Editor::dopesheet(const Animation& a) {
             ImGui::InvisibleButton("key", {12, 12});
             if (ImGui::IsItemActivated()) {
                 playing_ = false;
-                selected_ = bone;
-                key_ = KeyRef{bone, track.channel, time};
+                selectTarget();
+                key_ = KeyRef{target, track.channel, time};
                 time_ = time;
             }
             ImGui::PopID();
@@ -565,6 +751,35 @@ void Editor::dopesheet(const Animation& a) {
                                 selected ? IM_COL32(255, 190, 70, 255) : IM_COL32(140, 190, 235, 255), 4);
         }
         ImGui::PopID();
+    }
+
+    if (discrete) {
+        // One shared row: images, draw order and events. Hover for details, right click to delete.
+        const float y = origin.y + rowHeight * static_cast<float>(a.tracks.size() + 1);
+        list->AddText({origin.x + 4, y + 2}, ImGui::GetColorU32(ImGuiCol_Text), "switches, events");
+        int id = 0;
+        const auto marker = [&](double time, ImU32 color, const std::string& label, const Json& remove) {
+            const float x = timelineToScreen(time).x;
+            ImGui::PushID(100000 + id++);
+            ImGui::SetCursorScreenPos({x - 6, y + 4});
+            ImGui::InvisibleButton("marker", {12, 12}, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) time_ = time;
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) execute(remove);
+            ImGui::PopID();
+            list->AddRectFilled({x - 4, y + 6}, {x + 4, y + 14}, color);
+        };
+        for (const AttachmentKey& k : a.attachments) {
+            const std::string& slot = doc_.skeleton().slots[k.slot].name;
+            marker(k.time, IM_COL32(130, 210, 150, 255), slot + ": " + (k.attachment.empty() ? "(none)" : k.attachment),
+                   {{"op", "delete_attachment_key"}, {"animation", animation_}, {"slot", slot}, {"time", k.time}});
+        }
+        for (const DrawOrderKey& k : a.drawOrders)
+            marker(k.time, IM_COL32(200, 150, 230, 255), "draw order",
+                   {{"op", "delete_draw_order_key"}, {"animation", animation_}, {"time", k.time}});
+        for (const EventKey& k : a.events)
+            marker(k.time, IM_COL32(240, 130, 130, 255), "event: " + k.name,
+                   {{"op", "delete_event"}, {"animation", animation_}, {"name", k.name}, {"time", k.time}});
     }
 
     // Dragging is tracked here, not per item, because a key's item id changes as keys reorder.
@@ -578,17 +793,13 @@ void Editor::dopesheet(const Animation& a) {
     }
     if (keyDragging_ && key_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const double to = toTime(mouse.x);
-        const Track* track = a.find(doc_.skeleton().find(key_->bone), key_->channel);
+        const Track* track = a.find(targetIndex(key_->target, key_->channel), key_->channel);
         const bool taken = !track || std::any_of(track->keys.begin(), track->keys.end(),
                                                  [&](const Key& k) { return k.time == snapTime(to); });
         if (!taken) {
-            execute({{"op", "move_key"},
-                     {"animation", animation_},
-                     {"bone", key_->bone},
-                     {"channel", channelName(key_->channel)},
-                     {"time", key_->time},
-                     {"to", to}},
-                    "timeline.move");
+            Json command = keyCommand("move_key");
+            command["to"] = to;
+            execute(command, "timeline.move");
             key_->time = time_ = snapTime(to);
         }
     }
@@ -604,7 +815,7 @@ void Editor::keyEditor(const Animation& a) {
         ImGui::TextDisabled("Select a key to edit it.");
         return;
     }
-    const Track* track = a.find(doc_.skeleton().find(key_->bone), key_->channel);
+    const Track* track = a.find(targetIndex(key_->target, key_->channel), key_->channel);
     const Key* found = nullptr;
     if (track)
         for (const Key& k : track->keys)
@@ -616,12 +827,8 @@ void Editor::keyEditor(const Animation& a) {
     Key key = *found;
     const auto apply = [&](const char* mergeKey) {
         const Curve& c = key.curve;
-        Json command{{"op", "set_key"},
-                     {"animation", animation_},
-                     {"bone", key_->bone},
-                     {"channel", channelName(key_->channel)},
-                     {"time", key_->time},
-                     {"value", key.value}};
+        Json command = keyCommand("set_key");
+        command["value"] = key.value;
         if (c.type == Curve::Type::Linear) command["curve"] = "linear";
         if (c.type == Curve::Type::Stepped) command["curve"] = "stepped";
         if (c.type == Curve::Type::Bezier) command["curve"] = {c.x1, c.y1, c.x2, c.y2};
@@ -629,7 +836,7 @@ void Editor::keyEditor(const Animation& a) {
     };
 
     ImGui::PushItemWidth(-60);
-    if (ImGui::DragScalar("Value", ImGuiDataType_Double, &key.value, isScale(key_->channel) ? 0.01f : 0.5f,
+    if (ImGui::DragScalar("Value", ImGuiDataType_Double, &key.value, isFactor(key_->channel) ? 0.01f : 0.5f,
                           nullptr, nullptr, "%.2f") &&
         std::isfinite(key.value))
         apply("key.value");
@@ -738,16 +945,21 @@ void Editor::viewportPanel() {
             center_.y += before.y - after.y;
         }
 
-        std::vector<Bone> bones = posedBones();
-        std::vector<Affine> world = worldTransforms(bones);
+        Pose pose = currentPose();
+        std::vector<Affine> world = worldTransforms(pose.bones);
         if (fitFrames_ > 0) {
             --fitFrames_;
-            fitView(bones, world);
+            fitView(pose, world);
         }
-        const int hoveredBone = hovered && !dragging_ ? boneAt(io.MousePos, bones, world) : -1;
-        handleTool(bones, world, hoveredBone, hovered);
-        bones = posedBones();  // The tool may have edited the skeleton.
-        world = worldTransforms(bones);
+        int hoveredBone = -1;
+        if (hovered && !dragging_) {
+            hoveredBone = boneAt(io.MousePos, pose.bones, world);
+            const int slot = hoveredBone < 0 ? slotAt(io.MousePos, pose, world) : -1;
+            if (slot >= 0) hoveredBone = doc_.skeleton().slots[slot].bone;
+        }
+        handleTool(pose.bones, world, hoveredBone, hovered);
+        pose = currentPose();  // The tool may have edited the skeleton.
+        world = worldTransforms(pose.bones);
 
         ImDrawList* list = ImGui::GetWindowDrawList();
         const ImVec2 end{viewPos_.x + viewSize_.x, viewPos_.y + viewSize_.y};
@@ -766,7 +978,8 @@ void Editor::viewportPanel() {
         const ImVec2 origin = worldToScreen({0, 0});
         list->AddLine({viewPos_.x, origin.y}, {end.x, origin.y}, IM_COL32(220, 90, 90, 130));
         list->AddLine({origin.x, viewPos_.y}, {origin.x, end.y}, IM_COL32(100, 200, 110, 130));
-        drawSkeleton(list, bones, world, hoveredBone < static_cast<int>(world.size()) ? hoveredBone : -1);
+        drawSlots(list, pose, world);
+        drawSkeleton(list, pose.bones, world, hoveredBone < static_cast<int>(world.size()) ? hoveredBone : -1);
         if (dragging_ && tool_ == Tool::Create)
             list->AddLine(worldToScreen(dragWorld_), io.MousePos, IM_COL32(255, 200, 80, 255), 3);
         list->PopClipRect();
@@ -785,15 +998,96 @@ void Editor::viewportPanel() {
     ImGui::End();
 }
 
-void Editor::fitView(const std::vector<Bone>& bones, const std::vector<Affine>& world) {
-    if (world.empty()) return;
-    Vec2 min{world[0].x, world[0].y}, max = min;
-    for (size_t i = 0; i < world.size(); ++i) {
-        for (const Vec2 p : {world[i].apply({0, 0}), world[i].apply({bones[i].length, 0})}) {
-            min = {std::min(min.x, p.x), std::min(min.y, p.y)};
-            max = {std::max(max.x, p.x), std::max(max.y, p.y)};
+void Editor::drawRender(int frames) {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    const Animation* a = animation();
+    const ImVec2 cell{viewport->Size.x / static_cast<float>(frames), viewport->Size.y};
+    viewSize_ = cell;
+    fitView(doc_.skeleton().pose(nullptr, 0), doc_.skeleton().worldTransforms());
+    for (int i = 0; i < frames; ++i) {
+        const double time = frames > 1 && a ? a->duration * i / (frames - 1) : time_;
+        const Pose pose = doc_.skeleton().pose(a, time);
+        const std::vector<Affine> world = worldTransforms(pose.bones);
+        viewPos_ = {viewport->Pos.x + cell.x * static_cast<float>(i), viewport->Pos.y};
+        list->PushClipRect(viewPos_, {viewPos_.x + cell.x, viewPos_.y + cell.y}, true);
+        drawSlots(list, pose, world);
+        if (doc_.skeleton().slots.empty()) drawSkeleton(list, pose.bones, world, -1);
+        char label[32];
+        SDL_snprintf(label, sizeof label, "%.2f s", time);
+        if (a) list->AddText({viewPos_.x + 8, viewPos_.y + 6}, IM_COL32(170, 170, 180, 255), label);
+        list->PopClipRect();
+    }
+}
+
+const Attachment* Editor::shownAttachment(const Pose& pose, int slot) const {
+    return doc_.skeleton().attachment(slot, pose.slots[slot].attachment, skin_);
+}
+
+void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world) {
+    const Skeleton& s = doc_.skeleton();
+    for (const int index : pose.drawOrder) {
+        const Attachment* a = shownAttachment(pose, index);
+        if (!a) continue;
+        const ImageCache::Image& image = images_.get(doc_.path().parent_path() / a->image);
+        const Slot& slot = s.slots[index];
+        ImVec2 p[4];
+        const auto corners = a->corners();
+        for (int i = 0; i < 4; ++i) p[i] = worldToScreen(world[slot.bone].apply(corners[i]));
+        if (!image.texture) {
+            list->AddQuad(p[0], p[1], p[2], p[3], IM_COL32(230, 90, 90, 200));
+            continue;
+        }
+        const Color& c = pose.slots[index].color;
+        const auto channel = [&](int i) { return static_cast<float>(c[i] * (i < 3 ? c[3] : 1)); };
+        const ImU32 tint = ImGui::ColorConvertFloat4ToU32({channel(0), channel(1), channel(2), channel(3)});
+        list->AddCallback(setBlend, reinterpret_cast<void*>(static_cast<intptr_t>(slot.blend)));
+        list->AddImageQuad(static_cast<ImTextureID>(image.texture), p[0], p[1], p[2], p[3], {0, 1}, {1, 1}, {1, 0},
+                           {0, 0}, tint);
+    }
+    list->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
+    if (const int index = s.findSlot(selectedSlot_); index >= 0) {
+        if (const Attachment* a = shownAttachment(pose, index)) {
+            const auto corners = a->corners();
+            ImVec2 p[4];
+            for (int i = 0; i < 4; ++i) p[i] = worldToScreen(world[s.slots[index].bone].apply(corners[i]));
+            list->AddQuad(p[0], p[1], p[2], p[3], IM_COL32(255, 190, 70, 200), 1.5f);
         }
     }
+}
+
+int Editor::slotAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const {
+    for (auto it = pose.drawOrder.rbegin(); it != pose.drawOrder.rend(); ++it) {
+        const Attachment* a = shownAttachment(pose, *it);
+        if (!a) continue;
+        const auto corners = a->corners();
+        const Affine& m = world[doc_.skeleton().slots[*it].bone];
+        // Inside a convex quad, the point is on the same side of all edges.
+        int positive = 0, negative = 0;
+        for (int i = 0; i < 4; ++i) {
+            const ImVec2 p = worldToScreen(m.apply(corners[i])), q = worldToScreen(m.apply(corners[(i + 1) % 4]));
+            const float side = (q.x - p.x) * (screen.y - p.y) - (q.y - p.y) * (screen.x - p.x);
+            ++(side >= 0 ? positive : negative);
+        }
+        if (positive == 0 || negative == 0) return *it;
+    }
+    return -1;
+}
+
+void Editor::fitView(const Pose& pose, const std::vector<Affine>& world) {
+    if (world.empty()) return;
+    Vec2 min{world[0].x, world[0].y}, max = min;
+    const auto include = [&](Vec2 p) {
+        min = {std::min(min.x, p.x), std::min(min.y, p.y)};
+        max = {std::max(max.x, p.x), std::max(max.y, p.y)};
+    };
+    for (size_t i = 0; i < world.size(); ++i) {
+        include({world[i].x, world[i].y});
+        include(world[i].apply({pose.bones[i].length, 0}));
+    }
+    for (size_t i = 0; i < pose.slots.size(); ++i)
+        if (const Attachment* a = shownAttachment(pose, static_cast<int>(i)))
+            for (const Vec2 p : a->corners()) include(world[doc_.skeleton().slots[i].bone].apply(p));
     center_ = {(min.x + max.x) / 2, (min.y + max.y) / 2};
     zoom_ = std::clamp(0.75 * std::min(viewSize_.x / std::max(max.x - min.x, 1.0),
                                        viewSize_.y / std::max(max.y - min.y, 1.0)),
@@ -816,6 +1110,7 @@ void Editor::handleTool(const std::vector<Bone>& bones, const std::vector<Affine
     if (viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         playing_ = false;
         key_.reset();
+        selectedSlot_.clear();
         if (tool_ == Tool::Create) {
             showAnimation({});  // Bones are created in the setup pose.
             dragging_ = true;

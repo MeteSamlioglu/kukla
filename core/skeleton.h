@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -34,15 +35,59 @@ struct Bone {
     Affine local() const;
 };
 
-// Animatable bone properties. Key values are relative to the setup pose:
-// scale is a factor, everything else is an offset.
-enum class Channel { X, Y, Rotation, ScaleX, ScaleY, ShearX, ShearY };
-inline constexpr Channel kChannels[] = {Channel::X,      Channel::Y,      Channel::Rotation,
-                                        Channel::ScaleX, Channel::ScaleY, Channel::ShearX,
-                                        Channel::ShearY};
+enum class Blend { Normal, Additive, Multiply, Screen };
+const char* blendName(Blend blend);
+
+using Color = std::array<double, 4>;  // RGBA, 0 to 1, not premultiplied.
+
+// A place on a bone where one attachment at a time is drawn.
+struct Slot {
+    std::string name;
+    int bone = 0;
+    Color color{1, 1, 1, 1};
+    Blend blend = Blend::Normal;
+    std::string attachment;  // Shown in the setup pose; empty for none.
+};
+
+// A rectangular image, centered on (x, y) in the slot's bone space.
+struct Attachment {
+    std::string name;
+    std::string image;  // Path relative to the skeleton file.
+    double x = 0, y = 0;
+    double rotation = 0;
+    double scaleX = 1, scaleY = 1;
+    double width = 0, height = 0;
+
+    // Corners in bone space: bottom left, bottom right, top right, top left.
+    std::array<Vec2, 4> corners() const;
+};
+
+inline constexpr const char* kDefaultSkin = "default";
+
+struct Skin {
+    struct Entry {
+        int slot = 0;
+        Attachment attachment;
+    };
+    std::string name;
+    std::vector<Entry> entries;
+
+    const Attachment* find(int slot, const std::string& attachment) const;
+};
+
+// Animatable properties of bones and, from Red on, of slots. Key values are relative to
+// the setup pose: scale and color are factors, everything else is an offset.
+enum class Channel { X, Y, Rotation, ScaleX, ScaleY, ShearX, ShearY, Red, Green, Blue, Alpha };
+inline constexpr Channel kChannels[] = {
+    Channel::X,      Channel::Y,      Channel::Rotation, Channel::ScaleX, Channel::ScaleY, Channel::ShearX,
+    Channel::ShearY, Channel::Red,    Channel::Green,    Channel::Blue,   Channel::Alpha};
 const char* channelName(Channel channel);
-double Bone::*channelMember(Channel channel);
-inline bool isScale(Channel c) { return c == Channel::ScaleX || c == Channel::ScaleY; }
+inline bool isSlotChannel(Channel c) { return c >= Channel::Red; }
+inline bool isFactor(Channel c) {
+    return c == Channel::ScaleX || c == Channel::ScaleY || isSlotChannel(c);
+}
+double Bone::*boneMember(Channel channel);  // Bone channels only.
+inline int colorIndex(Channel c) { return static_cast<int>(c) - static_cast<int>(Channel::Red); }
 
 // Shape of the interpolation from one key to the next.
 struct Curve {
@@ -61,33 +106,71 @@ struct Key {
 };
 
 struct Track {
-    int bone = 0;
+    int target = 0;  // Bone index, or slot index for slot channels.
     Channel channel = Channel::Rotation;
     std::vector<Key> keys;  // Sorted by time, never empty, no two at the same time.
 
     double sample(double time) const;  // Holds the first and last key outside their range.
 };
 
+// Discrete keys, in effect from their time until the next key.
+struct AttachmentKey {
+    double time = 0;
+    int slot = 0;
+    std::string attachment;  // Empty hides the slot.
+};
+struct DrawOrderKey {
+    double time = 0;
+    std::vector<int> order;  // Every slot once, back to front.
+};
+struct EventKey {
+    double time = 0;
+    std::string name;
+    double number = 0;
+    std::string text;
+};
+
 struct Animation {
     std::string name;
     double duration = 1;  // Seconds. No key lies after it.
     std::vector<Track> tracks;
+    // Each sorted by time.
+    std::vector<AttachmentKey> attachments;
+    std::vector<DrawOrderKey> drawOrders;
+    std::vector<EventKey> events;
 
-    const Track* find(int bone, Channel channel) const;
+    const Track* find(int target, Channel channel) const;
 };
 
 // Requires every parent to come before its children.
 std::vector<Affine> worldTransforms(const std::vector<Bone>& bones);
 
-// Invariant: a parent always comes before its children in `bones`.
+struct Pose {
+    std::vector<Bone> bones;
+    struct SlotState {
+        Color color;
+        std::string attachment;
+    };
+    std::vector<SlotState> slots;
+    std::vector<int> drawOrder;  // Slot indices, back to front.
+};
+
+// Invariants: a parent always comes before its children in `bones`, and the first skin
+// is the default skin.
 struct Skeleton {
     std::vector<Bone> bones;
+    std::vector<Slot> slots;  // In setup draw order, back to front.
+    std::vector<Skin> skins{{kDefaultSkin, {}}};
     std::vector<Animation> animations;
 
-    int find(const std::string& name) const;  // -1 when missing.
+    int find(const std::string& name) const;  // Bone index, -1 when missing.
+    int findSlot(const std::string& name) const;
+    const Skin* findSkin(const std::string& name) const;
+    // Looks in the given skin first, then in the default skin.
+    const Attachment* attachment(int slot, const std::string& name, const std::string& skin) const;
     const Animation* findAnimation(const std::string& name) const;
-    // Bones with the animation applied; the setup pose when `animation` is null.
-    std::vector<Bone> pose(const Animation* animation, double time) const;
+    // The animation applied to the setup pose; just the setup pose when it is null.
+    Pose pose(const Animation* animation, double time) const;
     std::vector<Affine> worldTransforms() const { return kukla::worldTransforms(bones); }
 };
 

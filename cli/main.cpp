@@ -46,7 +46,7 @@ int main(int argc, char** argv) try {
             if (!animation) throw std::runtime_error(std::string("no animation named ") + argv[3]);
             time = std::stod(argv[4]);
         }
-        const auto world = worldTransforms(doc.skeleton().pose(animation, time));
+        const auto world = worldTransforms(doc.skeleton().pose(animation, time).bones);
         Json out = Json::array();
         for (size_t i = 0; i < world.size(); ++i) {
             const Bone& bone = doc.skeleton().bones[i];
