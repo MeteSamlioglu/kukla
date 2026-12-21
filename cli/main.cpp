@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "document.h"
+#include "lint.h"
 
 using namespace kukla;
 
@@ -13,7 +14,8 @@ int usage() {
                  "  kukla-cli new   <file>                  create an empty skeleton\n"
                  "  kukla-cli apply <file> <commands|->     apply a JSON array of commands and save\n"
                  "  kukla-cli pose  <file> [<animation> <time>]\n"
-                 "                                          print world positions of all bones\n";
+                 "                                          print world positions of all bones\n"
+                 "  kukla-cli lint  <file>                  list likely mistakes; fails if there are errors\n";
     return 2;
 }
 
@@ -56,6 +58,14 @@ int main(int argc, char** argv) try {
                            {"tip", {tip.x, tip.y}}});
         }
         std::cout << out.dump(2) << "\n";
+    } else if (mode == "lint" && argc == 3) {
+        doc.load(argv[2]);
+        bool failed = false;
+        for (const Problem& p : lint(doc.skeleton(), std::filesystem::path(argv[2]).parent_path())) {
+            std::cout << (p.error ? "error: " : "warning: ") << p.where << ": " << p.message << "\n";
+            failed = failed || p.error;
+        }
+        return failed;
     } else {
         return usage();
     }

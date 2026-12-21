@@ -73,7 +73,7 @@ static void merging() {
 }
 
 static void files() {
-    const auto path = std::filesystem::temp_directory_path() / "kukla_core_test.json";
+    const auto path = tempFile();
     Document d;
     CHECK(!d.dirty());
     d.execute({{"op", "create_bone"}, {"name", "kol"}, {"rotation", 0.1}, {"scaleY", -1}});

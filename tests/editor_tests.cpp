@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
         {"op":"create_bone","name":"root","length":100,"y":100,"rotation":90},
         {"op":"create_animation","name":"wave","duration":2},
         {"op":"set_key","animation":"wave","bone":"root","channel":"rotation","time":0,"value":0}])"));
-    const auto path = std::filesystem::temp_directory_path() / "kukla_editor_test.json";
+    const auto path = tempFile();
     withAnimation.save(path);
     editor.open(path);
     std::filesystem::remove(path);

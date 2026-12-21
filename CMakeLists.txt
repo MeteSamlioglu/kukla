@@ -23,7 +23,7 @@ else()
 endif()
 
 # Engine-independent core: no window, no graphics API.
-add_library(kukla_core STATIC core/skeleton.cpp core/document.cpp)
+add_library(kukla_core STATIC core/skeleton.cpp core/document.cpp core/player.cpp core/lint.cpp)
 target_include_directories(kukla_core PUBLIC core)
 target_link_libraries(kukla_core PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(kukla_core PRIVATE ${KUKLA_WARNINGS})
@@ -36,6 +36,9 @@ enable_testing()
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE kukla_core)
 add_test(NAME core COMMAND core_tests)
+add_executable(player_tests tests/player_tests.cpp)
+target_link_libraries(player_tests PRIVATE kukla_core)
+add_test(NAME player COMMAND player_tests)
 
 if(KUKLA_BUILD_EDITOR)
   set(SDL_SHARED OFF CACHE BOOL "" FORCE)

@@ -25,8 +25,15 @@ Her düzenleme bir JSON komutudur. Editör de aynı komutları kullanır, bu yü
 doğrulama ve geri alma ortaktır. Komut listesi `core/document.h` içindedir.
 
     build/kukla-cli apply dosya.json komutlar.json
-    build/kukla-cli pose dosya.json
-    build/Kukla.app/Contents/MacOS/Kukla dosya.json --screenshot kare.png
+    build/kukla-cli pose dosya.json [animasyon saniye]
+    build/kukla-cli lint dosya.json
+    build/Kukla.app/Contents/MacOS/Kukla dosya.json --screenshot editor.png
+    build/Kukla.app/Contents/MacOS/Kukla dosya.json --animation wave --frames 6 --size 1500 400 --render serit.png
+
+Editörde açık olan dosya diskte değişirse kendiliğinden yenilenir, bu yüzden agent ve
+insan aynı dosyada yan yana çalışabilir.
+
+Oyun tarafında animasyon oynatma `core/player.h` içindedir: katmanlar, geçişler, kuyruk ve olaylar.
 
 ## Clean-room kuralı
 
