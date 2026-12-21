@@ -1,5 +1,6 @@
 // Kukla [file] [--animation name] [--time seconds] [--screenshot out.png]
-//       [--render out.png] [--frames count] [--size width height]
+//       [--render out.png] [--frames count] [--size width height] [--chat message]
+// --chat sends a message first and waits for the answer; use it with --screenshot.
 // --screenshot saves the whole editor, --render only the character. Neither shows a window.
 #include <SDL3/SDL.h>
 
@@ -11,7 +12,7 @@
 #include "platform.h"
 
 int main(int argc, char** argv) try {
-    std::string file, shot, animation;
+    std::string file, shot, animation, chat;
     double time = 0;
     bool render = false;
     int frames = 1, width = 1440, height = 900;
@@ -26,6 +27,7 @@ int main(int argc, char** argv) try {
             width = std::clamp(std::stoi(argv[++i]), 64, 8192);
             height = std::clamp(std::stoi(argv[++i]), 64, 8192);
         } else if (arg == "--animation" && i + 1 < argc) animation = argv[++i];
+        else if (arg == "--chat" && i + 1 < argc) chat = argv[++i];
         else if (arg == "--time" && i + 1 < argc) time = std::stod(argv[++i]);
         else file = arg;
     }
@@ -38,7 +40,13 @@ int main(int argc, char** argv) try {
         editor.showAnimation(animation, time);
     }
 
+    if (!chat.empty()) editor.sendChat(chat);
     if (!shot.empty()) {
+        while (editor.agent().busy()) {
+            platform.frame([&] { editor.draw(); });
+            SDL_Delay(30);
+        }
+        if (!chat.empty()) SDL_Delay(600);  // Let the editor notice the last change to the file.
         // The docking layout needs a few frames to settle.
         for (int i = 0; i < 5; ++i) platform.frame([&] { render ? editor.drawRender(frames) : editor.draw(); });
         platform.screenshot(shot);

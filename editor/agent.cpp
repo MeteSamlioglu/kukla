@@ -55,8 +55,9 @@ std::string findServer() {
     const char* base = SDL_GetBasePath();
     const fs::path folder = base ? base : ".";
     const std::string name = std::string("kukla-mcp") + kExe;
-    // Inside a macOS bundle the base path is Contents/Resources.
-    for (const fs::path& candidate : {folder / name, folder / ".." / "MacOS" / name}) {
+    // Inside a macOS bundle the base path is Contents/Resources, which need not exist, so
+    // resolve the ".." without asking the file system.
+    for (const fs::path& candidate : {folder / name, (folder / ".." / "MacOS" / name).lexically_normal()}) {
         std::error_code ec;
         if (fs::is_regular_file(candidate, ec)) return fs::weakly_canonical(candidate).string();
     }
