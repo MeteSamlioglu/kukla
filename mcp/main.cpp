@@ -39,12 +39,16 @@ create_slot {name, bone, attachment?, blend? (normal|additive|multiply|screen), 
 set_slot {name, ...same fields}, rename_slot {name, to}, move_slot {name, to (index, 0 = back)}, delete_slot {name}
 create_skin {name}, delete_skin {name}
 set_attachment {slot, name, skin?, image, width, height, x?, y?, rotation?, scaleX?, scaleY?}, delete_attachment {slot, name, skin?}
+grid_mesh {slot, name, skin?, columns, rows}, delete_mesh {slot, name, skin?}
+set_mesh {slot, name, skin?, points [[x,y]] in image pixels from its center, triangles [[i,j,k]], weights? [{bone: weight}]}
+auto_weights {slot, name, skin?, bones [names]} makes the mesh bend with these bones
 create_animation {name, duration?}, rename_animation {name, to}, set_duration {name, duration}, delete_animation {name}
 set_key {animation, bone or slot, channel, time, value, curve?}, move_key {..., time, to}, delete_key {..., time}
   bone channels: x y rotation scaleX scaleY shearX shearY; slot channels: red green blue alpha
   values are relative to the setup pose: scale and color are factors, the others are offsets
   curve shapes the way to the next key: "linear", "stepped" or [x1,y1,x2,y2]; [0.4,0,0.6,1] eases in and out
 set_attachment_key {animation, slot, time, attachment ("" hides)}, delete_attachment_key {animation, slot, time}
+set_deform_key {animation, slot, attachment, time, offsets [[dx,dy]] one per mesh point, curve?}, delete_deform_key {animation, slot, attachment, time}
 set_draw_order_key {animation, time, order [every slot, back to front]}, delete_draw_order_key {animation, time}
 set_event {animation, time, name, number?, text?}, delete_event {animation, time, name}
 Example: {"op":"set_key","animation":"idle","bone":"head","channel":"rotation","time":0.5,"value":5,"curve":[0.4,0,0.6,1]})";

@@ -269,6 +269,7 @@ void Editor::shortcuts() {
     if (chord(ImGuiKey_W)) tool_ = Tool::Move;
     if (chord(ImGuiKey_E)) tool_ = Tool::Rotate;
     if (chord(ImGuiKey_B)) tool_ = Tool::Create;
+    if (chord(ImGuiKey_R)) tool_ = Tool::Deform;
 }
 
 void Editor::menuBar() {
@@ -517,8 +518,111 @@ void Editor::slotInspector() {
         field("Scale Y", "scaleY", a.scaleY, 0.01f);
         const std::filesystem::path path = doc_.path().parent_path() / a.image;
         if (!images_.get(path).texture) ImGui::TextWrapped("Cannot load %s", a.image.c_str());
+        meshInspector(slot, a, owner);
     }
     ImGui::PopItemWidth();
+}
+
+void Editor::meshInspector(const Slot& slot, const Attachment& a, const std::string& skin) {
+    ImGui::SeparatorText("Mesh");
+    const auto command = [&](const char* op) {
+        return Json{{"op", op}, {"slot", slot.name}, {"skin", skin}, {"name", a.name}};
+    };
+    if (!a.hasMesh()) {
+        ImGui::SliderInt("Columns", &meshColumns_, 1, 12);
+        ImGui::SliderInt("Rows", &meshRows_, 1, 12);
+        if (ImGui::Button("Make Mesh")) {
+            Json grid = command("grid_mesh");
+            grid["columns"] = meshColumns_;
+            grid["rows"] = meshRows_;
+            execute(grid);
+        }
+        return;
+    }
+    ImGui::Text("%d points, %s", static_cast<int>(a.mesh.points.size()),
+                a.mesh.weights.empty() ? "follows its bone" : "weighted");
+    if (ImGui::Button("Bend With Bones")) {
+        // The slot's bone, its parent and everything below it.
+        const auto& bones = doc_.skeleton().bones;
+        std::vector<bool> below(bones.size());
+        below[slot.bone] = true;
+        Json names = Json::array({bones[slot.bone].name});
+        if (bones[slot.bone].parent >= 0 && bones[bones[slot.bone].parent].length > 0)
+            names.push_back(bones[bones[slot.bone].parent].name);
+        for (size_t i = 0; i < bones.size(); ++i) {
+            if (bones[i].parent < 0 || !below[bones[i].parent]) continue;
+            below[i] = true;
+            names.push_back(bones[i].name);
+        }
+        Json weights = command("auto_weights");
+        weights["bones"] = names;
+        execute(weights);
+    }
+    ImGui::SetItemTooltip("Weights every point by its distance to the slot's bone, its parent and its children.");
+    ImGui::SameLine();
+    if (ImGui::Button("Remove Mesh")) execute(command("delete_mesh"));
+}
+
+void Editor::handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered) {
+    const Vec2 mouse = screenToWorld(ImGui::GetIO().MousePos);
+    const int slot = doc_.skeleton().findSlot(selectedSlot_);
+    const Attachment* a = slot >= 0 ? shownAttachment(pose, slot) : nullptr;
+
+    if (viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        playing_ = false;
+        key_.reset();
+        std::vector<Vec2> points;
+        double nearest = 1e30;
+        if (a && a->hasMesh()) {
+            points = doc_.skeleton().worldPoints(slot, *a, pose, world);
+            for (const Vec2 p : points) nearest = std::min(nearest, std::hypot(p.x - mouse.x, p.y - mouse.y));
+        }
+        const double reach = std::max<double>(deformRadius_, kPickRadius / zoom_);
+        if (nearest > reach) {
+            const int hit = slotAt(ImGui::GetIO().MousePos, pose, world);
+            selectedSlot_ = hit >= 0 ? doc_.skeleton().slots[hit].name : "";
+            if (hit >= 0) selected_ = doc_.skeleton().bones[doc_.skeleton().slots[hit].bone].name;
+            return;
+        }
+        if (!animation()) {
+            error_ = "Choose an animation in the timeline first: deforming sets keys.";
+            return;
+        }
+        dragging_ = true;
+        dragWorld_ = mouse;
+        deformStart_ = pose.slots[slot].deform;
+        deformStart_.resize(points.size());
+        deformPull_.clear();
+        for (const Vec2 p : points) {
+            const double distance = std::hypot(p.x - mouse.x, p.y - mouse.y);
+            const double t = std::clamp(1 - (distance - nearest) / reach, 0.0, 1.0);
+            deformPull_.push_back(t * t * (3 - 2 * t));
+        }
+        return;
+    }
+    if (!dragging_) return;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !a || a->mesh.points.size() != deformPull_.size()) {
+        dragging_ = false;
+        doc_.endMerge();
+        return;
+    }
+    if (ImGui::GetIO().MouseDelta.x == 0 && ImGui::GetIO().MouseDelta.y == 0) return;
+    const std::vector<Affine> transforms = doc_.skeleton().pointTransforms(slot, *a, world);
+    Json offsets = Json::array();
+    for (size_t i = 0; i < transforms.size(); ++i) {
+        Vec2 offset = deformStart_[i];
+        if (deformPull_[i] > 0 && transforms[i].invertible()) {
+            // Only the direction part: a movement, not a position.
+            Affine inverse = transforms[i].inverse();
+            inverse.x = inverse.y = 0;
+            const Vec2 move = inverse.apply({mouse.x - dragWorld_.x, mouse.y - dragWorld_.y});
+            offset = {offset.x + move.x * deformPull_[i], offset.y + move.y * deformPull_[i]};
+        }
+        offsets.push_back({round2(offset.x), round2(offset.y)});
+    }
+    execute({{"op", "set_deform_key"}, {"animation", animation_}, {"slot", selectedSlot_}, {"attachment", a->name},
+             {"time", time_}, {"offsets", std::move(offsets)}},
+            "viewport.deform");
 }
 
 void Editor::inspectorPanel() {
@@ -692,7 +796,7 @@ void Editor::dopesheet(const Animation& a) {
     rulerWidth_ = std::max(ImGui::GetContentRegionAvail().x - labelWidth - padding, 50.0f);
     // Keep the scale fixed while a key is dragged past the end and extends the animation.
     if (!keyDragging_) rulerDuration_ = a.duration;
-    const bool discrete = !a.attachments.empty() || !a.drawOrders.empty() || !a.events.empty();
+    const bool discrete = !a.deforms.empty() || !a.attachments.empty() || !a.drawOrders.empty() || !a.events.empty();
     const float bottom = origin.y + rowHeight * static_cast<float>(a.tracks.size() + 1 + (discrete ? 1 : 0));
     const auto toTime = [&](float x) {
         return std::max(0.0, std::round((x - rulerX_) / rulerWidth_ * rulerDuration_ * 100) / 100);
@@ -756,7 +860,7 @@ void Editor::dopesheet(const Animation& a) {
     if (discrete) {
         // One shared row: images, draw order and events. Hover for details, right click to delete.
         const float y = origin.y + rowHeight * static_cast<float>(a.tracks.size() + 1);
-        list->AddText({origin.x + 4, y + 2}, ImGui::GetColorU32(ImGuiCol_Text), "switches, events");
+        list->AddText({origin.x + 4, y + 2}, ImGui::GetColorU32(ImGuiCol_Text), "deform, switches, events");
         int id = 0;
         const auto marker = [&](double time, ImU32 color, const std::string& label, const Json& remove) {
             const float x = timelineToScreen(time).x;
@@ -773,6 +877,13 @@ void Editor::dopesheet(const Animation& a) {
             const std::string& slot = doc_.skeleton().slots[k.slot].name;
             marker(k.time, IM_COL32(130, 210, 150, 255), slot + ": " + (k.attachment.empty() ? "(none)" : k.attachment),
                    {{"op", "delete_attachment_key"}, {"animation", animation_}, {"slot", slot}, {"time", k.time}});
+        }
+        for (const DeformTrack& t : a.deforms) {
+            const std::string& slot = doc_.skeleton().slots[t.slot].name;
+            for (const DeformKey& k : t.keys)
+                marker(k.time, IM_COL32(240, 200, 110, 255), slot + ": deform",
+                       {{"op", "delete_deform_key"}, {"animation", animation_}, {"slot", slot},
+                        {"attachment", t.attachment}, {"time", k.time}});
         }
         for (const DrawOrderKey& k : a.drawOrders)
             marker(k.time, IM_COL32(200, 150, 230, 255), "draw order",
@@ -957,7 +1068,8 @@ void Editor::viewportPanel() {
             const int slot = hoveredBone < 0 ? slotAt(io.MousePos, pose, world) : -1;
             if (slot >= 0) hoveredBone = doc_.skeleton().slots[slot].bone;
         }
-        handleTool(pose.bones, world, hoveredBone, hovered);
+        if (tool_ == Tool::Deform) handleDeform(pose, world, hovered);
+        else handleTool(pose.bones, world, hoveredBone, hovered);
         pose = currentPose();  // The tool may have edited the skeleton.
         world = worldTransforms(pose.bones);
 
@@ -993,6 +1105,12 @@ void Editor::viewportPanel() {
         toolButton("Move (W)", Tool::Move);
         toolButton("Rotate (E)", Tool::Rotate);
         toolButton("Create bone (B)", Tool::Create);
+        toolButton("Deform (R)", Tool::Deform);
+        if (tool_ == Tool::Deform) {
+            ImGui::SetNextItemWidth(110);
+            ImGui::SliderFloat("Radius", &deformRadius_, 1, 200, "%.0f");
+            ImGui::SameLine();
+        }
         ImGui::TextDisabled("%.0f%%   %s", zoom_ * 100, animation() ? animation_.c_str() : "setup pose");
     }
     ImGui::End();
@@ -1030,46 +1148,57 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
         const Attachment* a = shownAttachment(pose, index);
         if (!a) continue;
         const ImageCache::Image& image = images_.get(doc_.path().parent_path() / a->image);
-        const Slot& slot = s.slots[index];
-        ImVec2 p[4];
-        const auto corners = a->corners();
-        for (int i = 0; i < 4; ++i) p[i] = worldToScreen(world[slot.bone].apply(corners[i]));
+        const std::vector<Vec2> points = s.worldPoints(index, *a, pose, world);
+        const Mesh mesh = a->geometry();
         if (!image.texture) {
-            list->AddQuad(p[0], p[1], p[2], p[3], IM_COL32(230, 90, 90, 200));
+            for (const auto& t : mesh.triangles)
+                list->AddTriangle(worldToScreen(points[t[0]]), worldToScreen(points[t[1]]), worldToScreen(points[t[2]]),
+                                  IM_COL32(230, 90, 90, 200));
             continue;
         }
         const Color& c = pose.slots[index].color;
         const auto channel = [&](int i) { return static_cast<float>(c[i] * (i < 3 ? c[3] : 1)); };
         const ImU32 tint = ImGui::ColorConvertFloat4ToU32({channel(0), channel(1), channel(2), channel(3)});
-        list->AddCallback(setBlend, reinterpret_cast<void*>(static_cast<intptr_t>(slot.blend)));
-        list->AddImageQuad(static_cast<ImTextureID>(image.texture), p[0], p[1], p[2], p[3], {0, 1}, {1, 1}, {1, 0},
-                           {0, 0}, tint);
+        list->AddCallback(setBlend, reinterpret_cast<void*>(static_cast<intptr_t>(s.slots[index].blend)));
+        list->PushTexture(static_cast<ImTextureID>(image.texture));
+        // One vertex per triangle corner keeps the indices simple; meshes here are small.
+        const int count = static_cast<int>(mesh.triangles.size()) * 3;
+        list->PrimReserve(count, count);
+        for (const auto& t : mesh.triangles)
+            for (const int i : t)
+                list->PrimVtx(worldToScreen(points[i]),
+                              {static_cast<float>(mesh.points[i].x / a->width + 0.5),
+                               static_cast<float>(0.5 - mesh.points[i].y / a->height)},
+                              tint);
+        list->PopTexture();
     }
     list->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
     if (const int index = s.findSlot(selectedSlot_); index >= 0) {
         if (const Attachment* a = shownAttachment(pose, index)) {
-            const auto corners = a->corners();
-            ImVec2 p[4];
-            for (int i = 0; i < 4; ++i) p[i] = worldToScreen(world[s.slots[index].bone].apply(corners[i]));
-            list->AddQuad(p[0], p[1], p[2], p[3], IM_COL32(255, 190, 70, 200), 1.5f);
+            const std::vector<Vec2> points = s.worldPoints(index, *a, pose, world);
+            const ImU32 color = IM_COL32(255, 190, 70, a->hasMesh() ? 110 : 200);
+            for (const auto& t : a->geometry().triangles)
+                for (int i = 0; i < 3; ++i) {
+                    if (!a->hasMesh() && t[i] + t[(i + 1) % 3] == 2 && t[i] != 1) continue;  // The rectangle's diagonal.
+                    list->AddLine(worldToScreen(points[t[i]]), worldToScreen(points[t[(i + 1) % 3]]), color, 1.5f);
+                }
+            if (a->hasMesh())
+                for (const Vec2 p : points) list->AddCircleFilled(worldToScreen(p), 3, IM_COL32(255, 190, 70, 255));
         }
     }
+    if (tool_ == Tool::Deform && !selectedSlot_.empty())
+        list->AddCircle(ImGui::GetIO().MousePos, static_cast<float>(deformRadius_ * zoom_), IM_COL32(255, 255, 255, 60));
 }
 
 int Editor::slotAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const {
     for (auto it = pose.drawOrder.rbegin(); it != pose.drawOrder.rend(); ++it) {
         const Attachment* a = shownAttachment(pose, *it);
         if (!a) continue;
-        const auto corners = a->corners();
-        const Affine& m = world[doc_.skeleton().slots[*it].bone];
-        // Inside a convex quad, the point is on the same side of all edges.
-        int positive = 0, negative = 0;
-        for (int i = 0; i < 4; ++i) {
-            const ImVec2 p = worldToScreen(m.apply(corners[i])), q = worldToScreen(m.apply(corners[(i + 1) % 4]));
-            const float side = (q.x - p.x) * (screen.y - p.y) - (q.y - p.y) * (screen.x - p.x);
-            ++(side >= 0 ? positive : negative);
-        }
-        if (positive == 0 || negative == 0) return *it;
+        const std::vector<Vec2> points = doc_.skeleton().worldPoints(*it, *a, pose, world);
+        for (const auto& t : a->geometry().triangles)
+            if (ImTriangleContainsPoint(worldToScreen(points[t[0]]), worldToScreen(points[t[1]]),
+                                        worldToScreen(points[t[2]]), screen))
+                return *it;
     }
     return -1;
 }
@@ -1087,7 +1216,7 @@ void Editor::fitView(const Pose& pose, const std::vector<Affine>& world) {
     }
     for (size_t i = 0; i < pose.slots.size(); ++i)
         if (const Attachment* a = shownAttachment(pose, static_cast<int>(i)))
-            for (const Vec2 p : a->corners()) include(world[doc_.skeleton().slots[i].bone].apply(p));
+            for (const Vec2 p : doc_.skeleton().worldPoints(static_cast<int>(i), *a, pose, world)) include(p);
     center_ = {(min.x + max.x) / 2, (min.y + max.y) / 2};
     zoom_ = std::clamp(0.75 * std::min(viewSize_.x / std::max(max.x - min.x, 1.0),
                                        viewSize_.y / std::max(max.y - min.y, 1.0)),

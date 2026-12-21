@@ -40,11 +40,18 @@ Skeleton fromJson(const Json& json);
 //   {"op":"set_attachment","slot":"arm","skin":"default","name":"arm","image":"images/arm.png",
 //    "width":40,"height":90,"x":0,"y":0,"rotation":0,"scaleX":1,"scaleY":1}   (adds or updates)
 //   {"op":"delete_attachment","slot":"arm","skin":"default","name":"arm"}
+//   {"op":"grid_mesh","slot":"arm","skin":"default","name":"arm","columns":2,"rows":6}
+//   {"op":"set_mesh","slot":"arm","name":"arm","points":[[x,y],...],"triangles":[[0,1,2],...],
+//    "weights":[{"arm":0.7,"forearm":0.3},...]}   (points in image pixels from its center, Y up)
+//   {"op":"auto_weights","slot":"arm","name":"arm","bones":["arm","forearm"]}
+//   {"op":"delete_mesh","slot":"arm","name":"arm"}
 //
 //   {"op":"set_attachment_key","animation":"idle","slot":"eye","time":1,"attachment":"closed"}
+//   {"op":"set_deform_key","animation":"idle","slot":"arm","attachment":"arm","time":1,
+//    "offsets":[[dx,dy],...],"curve":"linear"}    (one offset per mesh point)
 //   {"op":"set_draw_order_key","animation":"idle","time":1,"order":["body","arm"]}
 //   {"op":"set_event","animation":"idle","time":1,"name":"step","number":0,"text":""}
-//   delete_attachment_key, delete_draw_order_key and delete_event undo those.
+//   delete_attachment_key, delete_deform_key, delete_draw_order_key and delete_event undo those.
 //
 // Key values are relative to the setup pose (scale and color: factor, others: offset).
 // Bone channels: x y rotation scaleX scaleY shearX shearY. Slot channels, given with

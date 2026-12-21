@@ -31,7 +31,7 @@ std::vector<Problem> lint(const Skeleton& s, const std::filesystem::path& folder
 
     for (const Animation& a : s.animations) {
         const std::string where = "animation " + a.name;
-        if (a.tracks.empty() && a.attachments.empty() && a.drawOrders.empty() && a.events.empty())
+        if (a.tracks.empty() && a.deforms.empty() && a.attachments.empty() && a.drawOrders.empty() && a.events.empty())
             add(false, where, "has no keys");
         for (const Track& t : a.tracks) {
             const std::string name =

@@ -48,7 +48,7 @@ Pose Skeleton::pose(const Animation* animation, double time) const {
     posed.bones = bones;
     for (const Slot& slot : slots) {
         posed.drawOrder.push_back(static_cast<int>(posed.slots.size()));
-        posed.slots.push_back({slot.color, slot.attachment});
+        posed.slots.push_back({slot.color, slot.attachment, {}});
     }
     if (!animation) return posed;
     for (const Track& track : animation->tracks) {
@@ -62,6 +62,9 @@ Pose Skeleton::pose(const Animation* animation, double time) const {
         for (double& c : slot.color) c = std::clamp(c, 0.0, 1.0);
     for (const AttachmentKey& key : animation->attachments)
         if (key.time <= time) posed.slots[key.slot].attachment = key.attachment;
+    for (const DeformTrack& track : animation->deforms)
+        if (posed.slots[track.slot].attachment == track.attachment)
+            posed.slots[track.slot].deform = track.sample(time);
     for (const DrawOrderKey& key : animation->drawOrders)
         if (key.time <= time) posed.drawOrder = key.order;
     return posed;
@@ -92,16 +95,86 @@ const Attachment* Skin::find(int slot, const std::string& attachment) const {
     return nullptr;
 }
 
-std::array<Vec2, 4> Attachment::corners() const {
+Affine Attachment::placement() const {
     Bone placement;
     placement.x = x;
     placement.y = y;
     placement.rotation = rotation;
     placement.scaleX = scaleX;
     placement.scaleY = scaleY;
-    const Affine m = placement.local();
+    return placement.local();
+}
+
+Mesh Attachment::geometry() const {
+    if (hasMesh()) return mesh;
     const double w = width / 2, h = height / 2;
-    return {m.apply({-w, -h}), m.apply({w, -h}), m.apply({w, h}), m.apply({-w, h})};
+    return {{{-w, -h}, {w, -h}, {w, h}, {-w, h}}, {{0, 1, 2}, {0, 2, 3}}, {}};
+}
+
+std::vector<Affine> Skeleton::pointTransforms(int slot, const Attachment& a,
+                                              const std::vector<Affine>& world) const {
+    const Affine placement = a.placement();
+    const int own = slots[slot].bone;
+    const size_t count = a.hasMesh() ? a.mesh.points.size() : 4;
+    std::vector<Affine> result(count, world[own] * placement);
+    if (a.mesh.weights.empty()) return result;
+
+    // How each bone moved since the setup pose, in which the mesh was attached to it.
+    const std::vector<Affine> setup = worldTransforms();
+    std::vector<Affine> moved(bones.size());
+    for (size_t i = 0; i < bones.size(); ++i)
+        moved[i] = setup[i].invertible() ? world[i] * setup[i].inverse() : world[own] * setup[own].inverse();
+    const Affine base = setup[own] * placement;
+    for (size_t i = 0; i < count; ++i) {
+        if (a.mesh.weights[i].empty()) continue;
+        Affine sum{0, 0, 0, 0, 0, 0};
+        for (const Influence& w : a.mesh.weights[i]) {
+            const Affine m = moved[w.bone] * base;
+            sum.a += m.a * w.weight;
+            sum.b += m.b * w.weight;
+            sum.c += m.c * w.weight;
+            sum.d += m.d * w.weight;
+            sum.x += m.x * w.weight;
+            sum.y += m.y * w.weight;
+        }
+        result[i] = sum;
+    }
+    return result;
+}
+
+std::vector<Vec2> Skeleton::worldPoints(int slot, const Attachment& a, const Pose& pose,
+                                        const std::vector<Affine>& world) const {
+    std::vector<Vec2> points = a.geometry().points;
+    const std::vector<Affine> transforms = pointTransforms(slot, a, world);
+    const std::vector<Vec2>& deform = pose.slots[slot].deform;
+    const bool deformed = a.hasMesh() && deform.size() == points.size();
+    for (size_t i = 0; i < points.size(); ++i) {
+        Vec2 p = points[i];
+        if (deformed) p = {p.x + deform[i].x, p.y + deform[i].y};
+        points[i] = transforms[i].apply(p);
+    }
+    return points;
+}
+
+std::vector<Vec2> DeformTrack::sample(double time) const {
+    if (time <= keys.front().time) return keys.front().offsets;
+    if (time >= keys.back().time) return keys.back().offsets;
+    const auto next = std::upper_bound(keys.begin(), keys.end(), time,
+                                       [](double t, const DeformKey& k) { return t < k.time; });
+    const DeformKey& a = *(next - 1);
+    const double t = a.curve.evaluate((time - a.time) / (next->time - a.time));
+    std::vector<Vec2> result = a.offsets;
+    for (size_t i = 0; i < result.size(); ++i) {
+        result[i].x += (next->offsets[i].x - result[i].x) * t;
+        result[i].y += (next->offsets[i].y - result[i].y) * t;
+    }
+    return result;
+}
+
+const DeformTrack* Animation::findDeform(int slot, const std::string& attachment) const {
+    for (const DeformTrack& t : deforms)
+        if (t.slot == slot && t.attachment == attachment) return &t;
+    return nullptr;
 }
 
 const char* blendName(Blend blend) {

@@ -49,7 +49,22 @@ struct Slot {
     std::string attachment;  // Shown in the setup pose; empty for none.
 };
 
-// A rectangular image, centered on (x, y) in the slot's bone space.
+struct Influence {
+    int bone = 0;
+    double weight = 0;
+};
+
+// Points on an image, in its pixels with the origin at its center and Y up. The position
+// is also the texture coordinate, so a mesh in the setup pose looks like the plain image.
+struct Mesh {
+    std::vector<Vec2> points;
+    std::vector<std::array<int, 3>> triangles;
+    // Per point, the bones that move it, with weights that add up to 1. Empty when the whole
+    // mesh, or an empty entry when that point, simply follows the slot's bone.
+    std::vector<std::vector<Influence>> weights;
+};
+
+// An image, centered on (x, y) in the slot's bone space.
 struct Attachment {
     std::string name;
     std::string image;  // Path relative to the skeleton file.
@@ -58,8 +73,12 @@ struct Attachment {
     double scaleX = 1, scaleY = 1;
     double width = 0, height = 0;
 
-    // Corners in bone space: bottom left, bottom right, top right, top left.
-    std::array<Vec2, 4> corners() const;
+    Mesh mesh;  // Without points, the image is drawn as a plain rectangle.
+
+    bool hasMesh() const { return !mesh.points.empty(); }
+    Affine placement() const;  // From image space to the slot's bone space.
+    // The mesh, or the image's rectangle as two triangles.
+    Mesh geometry() const;
 };
 
 inline constexpr const char* kDefaultSkin = "default";
@@ -119,6 +138,20 @@ struct AttachmentKey {
     int slot = 0;
     std::string attachment;  // Empty hides the slot.
 };
+struct DeformKey {
+    double time = 0;
+    std::vector<Vec2> offsets;  // One per mesh point, in image space.
+    Curve curve;
+};
+// Moves the points of one mesh. Applies to every skin's attachment of that name with the
+// same number of points.
+struct DeformTrack {
+    int slot = 0;
+    std::string attachment;
+    std::vector<DeformKey> keys;  // Sorted by time, never empty, all the same size.
+
+    std::vector<Vec2> sample(double time) const;
+};
 struct DrawOrderKey {
     double time = 0;
     std::vector<int> order;  // Every slot once, back to front.
@@ -134,12 +167,14 @@ struct Animation {
     std::string name;
     double duration = 1;  // Seconds. No key lies after it.
     std::vector<Track> tracks;
+    std::vector<DeformTrack> deforms;
     // Each sorted by time.
     std::vector<AttachmentKey> attachments;
     std::vector<DrawOrderKey> drawOrders;
     std::vector<EventKey> events;
 
     const Track* find(int target, Channel channel) const;
+    const DeformTrack* findDeform(int slot, const std::string& attachment) const;
 };
 
 // Requires every parent to come before its children.
@@ -150,6 +185,7 @@ struct Pose {
     struct SlotState {
         Color color;
         std::string attachment;
+        std::vector<Vec2> deform;  // Offsets for the shown attachment; may be empty.
     };
     std::vector<SlotState> slots;
     std::vector<int> drawOrder;  // Slot indices, back to front.
@@ -171,6 +207,12 @@ struct Skeleton {
     const Animation* findAnimation(const std::string& name) const;
     // The animation applied to the setup pose; just the setup pose when it is null.
     Pose pose(const Animation* animation, double time) const;
+    // For each point of attachment.geometry(), the transform from image space to the world.
+    std::vector<Affine> pointTransforms(int slot, const Attachment& attachment,
+                                        const std::vector<Affine>& world) const;
+    // The points of attachment.geometry() in the world, deformed and moved by the bones.
+    std::vector<Vec2> worldPoints(int slot, const Attachment& attachment, const Pose& pose,
+                                  const std::vector<Affine>& world) const;
     std::vector<Affine> worldTransforms() const { return kukla::worldTransforms(bones); }
 };
 

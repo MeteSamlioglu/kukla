@@ -126,6 +126,32 @@ int main(int argc, char** argv) {
     key(ImGuiKey_Delete);
     CHECK(bones().empty());
 
+    // Deform tool: drag one corner of a mesh in animation mode.
+    withAnimation.executeAll(Json::parse(R"([
+        {"op":"create_slot","name":"s","bone":"root","attachment":"m"},
+        {"op":"set_attachment","slot":"s","name":"m","image":"none.png","width":100,"height":100},
+        {"op":"grid_mesh","slot":"s","name":"m","columns":1,"rows":1}])"));
+    withAnimation.save(path);
+    editor.open(path);
+    for (int i = 0; i < 4; ++i) step();
+    editor.showAnimation("wave", 0.5);
+    editor.selectSlot("s");
+    editor.setDeformRadius(5);
+    key(ImGuiKey_R);
+    // The bone points up, so the mesh corner (-50,-50) sits at (50, 50) in the world.
+    drag({50, 50}, {80, 40});
+    {
+        const auto& deforms = editor.document().skeleton().animations[0].deforms;
+        CHECK(deforms.size() == 1 && deforms[0].keys.size() == 1 && deforms[0].keys[0].time == 0.5);
+        const Pose pose = editor.document().skeleton().pose(&editor.document().skeleton().animations[0], 0.5);
+        const auto points = editor.document().skeleton().worldPoints(
+            0, *editor.document().skeleton().attachment(0, "m", ""), pose, worldTransforms(pose.bones));
+        CHECK(near(points[0].x, 80) && near(points[0].y, 40));
+        CHECK(near(points[1].x, 50) && near(points[1].y, 150));
+    }
+    key(ImGuiKey_Z, true);
+    CHECK(editor.document().skeleton().animations[0].deforms.empty());
+
     // Another program edits the open file: the editor follows, and undo brings it back.
     withAnimation.save(path);
     editor.open(path);

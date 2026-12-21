@@ -171,7 +171,7 @@ static void slots() {
     CHECK(s.attachment(0, "body", "missing")->image == "a.png");
     CHECK(!s.attachment(1, "body", "winter"));
     // 10 wide, 4 high, turned 90 degrees around (1, 0).
-    const Vec2 corner = s.attachment(0, "body", "")->corners()[0];
+    const Vec2 corner = s.attachment(0, "body", "")->placement().apply({-5, -2});
     CHECK_NEAR(corner.x, 3);
     CHECK_NEAR(corner.y, -5);
     CHECK(toJson(fromJson(toJson(s))) == toJson(s));
@@ -200,6 +200,71 @@ static void slots() {
     CHECK(toJson(fromJson(toJson(s))) == toJson(s));
 }
 
+static void meshes() {
+    Document d;
+    d.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"up","length":50,"x":5,"rotation":90},
+        {"op":"create_bone","name":"tip","parent":"up","length":50,"x":50},
+        {"op":"create_slot","name":"arm","bone":"up","attachment":"arm"},
+        {"op":"set_attachment","slot":"arm","name":"arm","image":"a.png","width":100,"height":20,"x":50},
+        {"op":"create_animation","name":"bend","duration":1},
+        {"op":"set_key","animation":"bend","bone":"tip","channel":"rotation","time":0,"value":90}])"));
+    const auto& s = d.skeleton();
+    const auto points = [&](const Animation* a, double t = 0) {
+        const Pose pose = s.pose(a, t);
+        return s.worldPoints(0, *s.attachment(0, "arm", ""), pose, worldTransforms(pose.bones));
+    };
+    const auto rectangle = points(nullptr);
+    CHECK(rectangle.size() == 4);
+    CHECK_NEAR(rectangle[0].x, 15);
+    CHECK_NEAR(rectangle[0].y, 0);
+    CHECK_NEAR(rectangle[2].x, -5);
+    CHECK_NEAR(rectangle[2].y, 100);
+
+    d.execute(Json::parse(R"({"op":"grid_mesh","slot":"arm","name":"arm","columns":4,"rows":1})"));
+    CHECK(points(nullptr).size() == 10 && s.attachment(0, "arm", "")->mesh.triangles.size() == 8);
+    d.execute(Json::parse(R"({"op":"auto_weights","slot":"arm","name":"arm","bones":["up","tip"]})"));
+    for (const auto& w : s.attachment(0, "arm", "")->mesh.weights) {
+        double sum = 0;
+        for (const Influence& i : w) sum += i.weight;
+        CHECK_NEAR(sum, 1);
+    }
+    // Weights change nothing in the setup pose, even after the setup pose itself is edited.
+    CHECK_NEAR(points(nullptr)[4].x, 15);
+    CHECK_NEAR(points(nullptr)[4].y, 100);
+    // Bending the tip by 90 degrees moves the far end to the left; the near end stays.
+    const auto bent = points(&s.animations[0]);
+    CHECK(std::hypot(bent[0].x - 15, bent[0].y - 0) < 1.5);
+    CHECK(std::hypot(bent[4].x - -45, bent[4].y - 60) < 1.5);
+    CHECK(toJson(fromJson(toJson(s))) == toJson(s));
+
+    // Deform offsets are in image space, so +y points left in the world here.
+    Json offsets = Json::array();
+    for (int i = 0; i < 10; ++i) offsets.push_back({0, i == 0 ? 8 : 0});
+    d.execute({{"op", "create_animation"}, {"name", "puff"}, {"duration", 1}});
+    Json key{{"op", "set_deform_key"}, {"animation", "puff"}, {"slot", "arm"}, {"attachment", "arm"}, {"time", 1}, {"offsets", offsets}};
+    d.execute(key);
+    key["time"] = 0;
+    key["offsets"][0] = {0, 0};
+    d.execute(key);
+    CHECK_NEAR(points(&s.animations[1], 0.5)[0].x, 11);
+    CHECK_NEAR(points(&s.animations[1], 0.5)[1].x, 15);
+    CHECK(toJson(fromJson(toJson(s))) == toJson(s));
+
+    const auto fails = [&](const char* command) { CHECK_THROWS(d.execute(Json::parse(command))); };
+    fails(R"({"op":"grid_mesh","slot":"arm","name":"arm","columns":2,"rows":2})");  // Deform keys would not fit.
+    fails(R"({"op":"delete_attachment","slot":"arm","name":"arm"})");
+    fails(R"({"op":"set_mesh","slot":"arm","name":"arm","points":[[0,0],[1,0],[0,1]],"triangles":[[0,1,3]]})");
+    fails(R"({"op":"set_mesh","slot":"arm","name":"arm","points":[[0,0],[1,0],[0,1]],"triangles":[[0,1,2]],"weights":[{}]})");
+    fails(R"({"op":"set_deform_key","animation":"puff","slot":"arm","attachment":"arm","time":0,"offsets":[[0,0]]})");
+
+    d.execute({{"op", "delete_bone"}, {"name", "tip"}});
+    for (const auto& w : s.attachment(0, "arm", "")->mesh.weights)
+        for (const Influence& i : w) CHECK(i.bone == 0);
+    CHECK_NEAR(points(nullptr)[4].y, 100);
+    CHECK(toJson(fromJson(toJson(s))) == toJson(s));
+}
+
 int main() {
     transforms();
     commands();
@@ -207,6 +272,7 @@ int main() {
     files();
     animations();
     slots();
+    meshes();
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;
 }

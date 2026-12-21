@@ -144,6 +144,34 @@ Pose Player::pose() const {
         }
     }
 
+    // Mesh deformation of the attachment that ended up visible, mixed like the values above.
+    for (size_t slot = 0; slot < pose.slots.size(); ++slot) {
+        std::vector<Vec2>& below = pose.slots[slot].deform;
+        for (const auto& [index, layer] : layers_) {
+            std::vector<const DeformTrack*> tracks;
+            size_t size = below.size();
+            for (const Entry& e : layer.entries) {
+                tracks.push_back(e.animation ? e.animation->findDeform(static_cast<int>(slot), pose.slots[slot].attachment)
+                                             : nullptr);
+                if (tracks.back()) size = tracks.back()->keys.front().offsets.size();
+            }
+            if (std::all_of(tracks.begin(), tracks.end(), [](const DeformTrack* t) { return !t; })) continue;
+            below.resize(size);
+            const std::vector<Vec2> base = layer.additive ? std::vector<Vec2>(size) : below;
+            std::vector<Vec2> value = base;
+            for (size_t e = 0; e < tracks.size(); ++e) {
+                const std::vector<Vec2> target = tracks[e] ? tracks[e]->sample(layer.entries[e].time) : base;
+                for (size_t i = 0; i < size; ++i)
+                    value[i] = {mix(value[i].x, target[i].x, layer.entries[e].weight()),
+                                mix(value[i].y, target[i].y, layer.entries[e].weight())};
+            }
+            for (size_t i = 0; i < size; ++i) {
+                const Vec2 v{mix(base[i].x, value[i].x, layer.alpha), mix(base[i].y, value[i].y, layer.alpha)};
+                below[i] = layer.additive ? Vec2{below[i].x + v.x, below[i].y + v.y} : v;
+            }
+        }
+    }
+
     for (const auto& [property, value] : values) {
         const auto [target, channel] = property;
         double& out = isSlotChannel(channel) ? pose.slots[target].color[colorIndex(channel)]

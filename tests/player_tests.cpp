@@ -108,6 +108,22 @@ int main() {
         CHECK_NEAR(p.pose().bones[0].rotation, 105);
         CHECK_THROWS(p.play(0, "nope", false));
     }
+    {  // Mesh deformation fades like everything else.
+        Document d = make();
+        d.executeAll(Json::parse(R"([
+            {"op":"set_attachment","slot":"s","name":"one","image":"x.png","width":2,"height":2},
+            {"op":"set_mesh","slot":"s","name":"one","points":[[0,0],[1,0],[0,1]],"triangles":[[0,1,2]]},
+            {"op":"set_deform_key","animation":"ten","slot":"s","attachment":"one","time":0,"offsets":[[4,0],[0,0],[0,2]]}])"));
+        Player p(d.skeleton());
+        p.play(0, "ramp", true);
+        CHECK(p.pose().slots[0].deform.empty());
+        p.play(0, "ten", true, 1);
+        p.update(0.25);
+        CHECK_NEAR(p.pose().slots[0].deform[0].x, 1);
+        p.play(1, "ten", true);
+        p.setAdditive(1, true);
+        CHECK_NEAR(p.pose().slots[0].deform[2].y, 2.5);
+    }
     {  // Lint: 'ramp' does not loop, and no skin has the images.
         const auto problems = lint(s, ".");
         int errors = 0, jumps = 0;

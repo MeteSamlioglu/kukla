@@ -192,6 +192,133 @@ constexpr AttachmentField kAttachmentFields[] = {
     {"height", &Attachment::height, 0},
 };
 
+std::vector<Vec2> pointsFrom(const Json& json, const char* key) {
+    const auto it = json.find(key);
+    const auto isPoint = [](const Json& p) {
+        return p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number() &&
+               std::isfinite(p[0].get<double>()) && std::isfinite(p[1].get<double>());
+    };
+    if (it == json.end() || !it->is_array() || !std::all_of(it->begin(), it->end(), isPoint))
+        fail(std::string("'") + key + "' must be an array of [x,y]");
+    std::vector<Vec2> points;
+    for (const Json& p : *it) points.push_back({p[0], p[1]});
+    return points;
+}
+
+Json pointsToJson(const std::vector<Vec2>& points) {
+    Json json = Json::array();
+    for (const Vec2 p : points) json.push_back({p.x, p.y});
+    return json;
+}
+
+// Reads points, triangles and weights ({"bone": weight} per point; normalized here).
+Mesh meshFrom(const Skeleton& s, const Json& json) {
+    Mesh mesh;
+    mesh.points = pointsFrom(json, "points");
+    if (mesh.points.size() < 3) fail("a mesh needs at least 3 points");
+    if (!json.contains("triangles") || !json["triangles"].is_array() || json["triangles"].empty())
+        fail("'triangles' must be a non-empty array");
+    for (const Json& t : json["triangles"]) {
+        if (!t.is_array() || t.size() != 3) fail("a triangle must be three point indices");
+        std::array<int, 3> triangle{};
+        for (size_t i = 0; i < 3; ++i) {
+            if (!t[i].is_number_integer() || t[i] < 0 || t[i] >= mesh.points.size()) fail("triangle index out of range");
+            triangle[i] = t[i];
+        }
+        mesh.triangles.push_back(triangle);
+    }
+    if (!json.contains("weights")) return mesh;
+    const Json& weights = json["weights"];
+    if (!weights.is_array() || weights.size() != mesh.points.size()) fail("'weights' must have one entry per point");
+    for (const Json& w : weights) {
+        objectOrFail(w, "weight entry");
+        std::vector<Influence> influences;
+        double sum = 0;
+        for (const auto& [bone, value] : w.items()) {
+            if (!value.is_number() || !(value.get<double>() >= 0) || !std::isfinite(value.get<double>()))
+                fail("weights must be numbers of at least 0");
+            if (value == 0) continue;
+            influences.push_back({boneOrFail(s, bone), value});
+            sum += value.get<double>();
+        }
+        // Leave weights that already add up alone, so that saving and loading changes nothing.
+        if (std::abs(sum - 1) > 1e-9)
+            for (Influence& i : influences) i.weight /= sum;
+        mesh.weights.push_back(std::move(influences));
+    }
+    return mesh;
+}
+
+Json toJson(const Skeleton& s, const Mesh& mesh) {
+    Json json{{"points", pointsToJson(mesh.points)}, {"triangles", mesh.triangles}};
+    if (mesh.weights.empty()) return json;
+    Json& weights = json["weights"] = Json::array();
+    for (const auto& influences : mesh.weights) {
+        Json entry = Json::object();
+        for (const Influence& i : influences) entry[s.bones[i.bone].name] = i.weight;
+        weights.push_back(std::move(entry));
+    }
+    return json;
+}
+
+Mesh gridMesh(const Attachment& a, int columns, int rows) {
+    Mesh mesh;
+    for (int y = 0; y <= rows; ++y)
+        for (int x = 0; x <= columns; ++x)
+            mesh.points.push_back({a.width * (static_cast<double>(x) / columns - 0.5),
+                                   a.height * (static_cast<double>(y) / rows - 0.5)});
+    for (int y = 0; y < rows; ++y)
+        for (int x = 0; x < columns; ++x) {
+            const int i = y * (columns + 1) + x, up = i + columns + 1;
+            mesh.triangles.push_back({i, i + 1, up + 1});
+            mesh.triangles.push_back({i, up + 1, up});
+        }
+    return mesh;
+}
+
+// Weights that fall off with the distance to each bone in the setup pose.
+void autoWeights(const Skeleton& s, int slot, Attachment& a, const std::vector<int>& bones) {
+    const std::vector<Affine> world = s.worldTransforms();
+    const Affine toWorld = world[s.slots[slot].bone] * a.placement();
+    a.mesh.weights.clear();
+    for (const Vec2 local : a.mesh.points) {
+        const Vec2 p = toWorld.apply(local);
+        std::vector<Influence> all;
+        for (const int bone : bones) {
+            const Vec2 from{world[bone].x, world[bone].y}, to = world[bone].apply({s.bones[bone].length, 0});
+            const double dx = to.x - from.x, dy = to.y - from.y, length2 = dx * dx + dy * dy;
+            const double t = length2 > 0 ? std::clamp(((p.x - from.x) * dx + (p.y - from.y) * dy) / length2, 0.0, 1.0) : 0;
+            const double distance = std::hypot(p.x - from.x - t * dx, p.y - from.y - t * dy);
+            all.push_back({bone, 1 / std::pow(distance + 1, 4)});
+        }
+        std::sort(all.begin(), all.end(), [](const Influence& l, const Influence& r) { return l.weight > r.weight; });
+        if (all.size() > 4) all.resize(4);
+        double sum = 0;
+        for (const Influence& i : all) sum += i.weight;
+        std::erase_if(all, [&](const Influence& i) { return i.weight / sum < 0.01; });
+        sum = 0;
+        for (const Influence& i : all) sum += i.weight;
+        for (Influence& i : all) i.weight /= sum;
+        a.mesh.weights.push_back(std::move(all));
+    }
+}
+
+// The number of points that deform keys of this attachment must have; 0 without a mesh.
+size_t meshSize(const Skeleton& s, int slot, const std::string& attachment) {
+    for (const Skin& skin : s.skins)
+        if (const Attachment* a = skin.find(slot, attachment); a && a->hasMesh()) return a->mesh.points.size();
+    return 0;
+}
+
+// Deform keys must keep fitting the mesh; refuse edits that would orphan them.
+void checkDeforms(const Skeleton& s) {
+    for (const Animation& a : s.animations)
+        for (const DeformTrack& t : a.deforms)
+            if (meshSize(s, t.slot, t.attachment) != t.keys.front().offsets.size())
+                fail("animation '" + a.name + "' has deform keys for the old mesh of '" + t.attachment +
+                     "'; delete them first");
+}
+
 void readAttachment(const Json& json, Attachment& a) {
     if (json.contains("image")) a.image = stringAt(json, "image");
     for (const AttachmentField& f : kAttachmentFields)
@@ -219,6 +346,8 @@ void remapSlots(Skeleton& s, const std::vector<int>& remap) {
         std::erase_if(a.tracks, [&](const Track& t) { return isSlotChannel(t.channel) && remap[t.target] < 0; });
         for (Track& t : a.tracks)
             if (isSlotChannel(t.channel)) t.target = remap[t.target];
+        std::erase_if(a.deforms, [&](const DeformTrack& t) { return remap[t.slot] < 0; });
+        for (DeformTrack& t : a.deforms) t.slot = remap[t.slot];
         std::erase_if(a.attachments, [&](const AttachmentKey& k) { return remap[k.slot] < 0; });
         for (AttachmentKey& k : a.attachments) k.slot = remap[k.slot];
         for (DrawOrderKey& k : a.drawOrders) {
@@ -350,6 +479,31 @@ void applyDiscreteKeyCommand(Skeleton& s, const Json& command, const std::string
         } else {
             checkKeys(command, {"op", "animation", "time", "slot"});
         }
+    } else if (op == "set_deform_key" || op == "delete_deform_key") {
+        const int slot = slotOrFail(s, stringAt(command, "slot"));
+        const std::string name = stringAt(command, "attachment");
+        const auto track = std::find_if(a.deforms.begin(), a.deforms.end(), [&](const DeformTrack& t) {
+            return t.slot == slot && t.attachment == name;
+        });
+        DeformKey key;
+        key.time = time;
+        if (track != a.deforms.end())
+            erased = std::erase_if(track->keys, [&](const DeformKey& k) {
+                if (k.time == time) key.curve = k.curve;
+                return k.time == time;
+            });
+        if (op == "set_deform_key") {
+            checkKeys(command, {"op", "animation", "time", "slot", "attachment", "offsets", "curve"});
+            key.offsets = pointsFrom(command, "offsets");
+            if (key.offsets.empty() || key.offsets.size() != meshSize(s, slot, name))
+                fail("'offsets' must have one entry per point of the mesh");
+            if (command.contains("curve")) key.curve = curveFrom(command["curve"]);
+            if (track == a.deforms.end()) a.deforms.push_back({slot, name, {key}});
+            else insertByTime(track->keys, key);
+        } else {
+            checkKeys(command, {"op", "animation", "time", "slot", "attachment"});
+            if (track != a.deforms.end() && track->keys.empty()) a.deforms.erase(track);
+        }
     } else if (op == "set_draw_order_key" || op == "delete_draw_order_key") {
         erased = std::erase_if(a.drawOrders, [&](const DrawOrderKey& k) { return k.time == time; });
         if (op == "set_draw_order_key") {
@@ -376,6 +530,7 @@ void applyDiscreteKeyCommand(Skeleton& s, const Json& command, const std::string
 double lastKeyTime(const Animation& animation) {
     double last = 0;
     for (const Track& t : animation.tracks) last = std::max(last, t.keys.back().time);
+    for (const DeformTrack& t : animation.deforms) last = std::max(last, t.keys.back().time);
     if (!animation.attachments.empty()) last = std::max(last, animation.attachments.back().time);
     if (!animation.drawOrders.empty()) last = std::max(last, animation.drawOrders.back().time);
     if (!animation.events.empty()) last = std::max(last, animation.events.back().time);
@@ -392,7 +547,7 @@ const Json& arrayOrEmpty(const Json& json, const char* key) {
 
 Animation animationFrom(const Skeleton& s, const Json& json) {
     objectOrFail(json, "animation");
-    checkKeys(json, {"name", "duration", "tracks", "attachments", "drawOrders", "events"});
+    checkKeys(json, {"name", "duration", "tracks", "deforms", "attachments", "drawOrders", "events"});
     Animation a;
     a.name = stringAt(json, "name");
     checkNewAnimationName(s, a.name);
@@ -416,6 +571,22 @@ Animation animationFrom(const Skeleton& s, const Json& json) {
         }
         a.tracks.push_back(std::move(track));
     }
+    for (const Json& t : arrayOrEmpty(json, "deforms")) {
+        checkKeys(t, {"slot", "attachment", "keys"});
+        DeformTrack track{slotOrFail(s, stringAt(t, "slot")), stringAt(t, "attachment"), {}};
+        if (a.findDeform(track.slot, track.attachment)) fail("duplicate deform track");
+        for (const Json& k : arrayOrEmpty(t, "keys")) {
+            checkKeys(k, {"time", "offsets", "curve"});
+            DeformKey key{timeAt(k, "time"), pointsFrom(k, "offsets"), {}};
+            if (key.offsets.empty() || key.offsets.size() != meshSize(s, track.slot, track.attachment))
+                fail("'offsets' must have one entry per point of the mesh");
+            if (k.contains("curve")) key.curve = curveFrom(k["curve"]);
+            if (!track.keys.empty() && key.time <= track.keys.back().time) fail("keys must be in increasing time order");
+            track.keys.push_back(std::move(key));
+        }
+        if (track.keys.empty()) fail("'keys' must be a non-empty array");
+        a.deforms.push_back(std::move(track));
+    }
     for (const Json& k : arrayOrEmpty(json, "attachments")) {
         checkKeys(k, {"time", "slot", "attachment"});
         insertByTime(a.attachments, {timeAt(k, "time"), slotOrFail(s, stringAt(k, "slot")), stringAt(k, "attachment")});
@@ -433,15 +604,18 @@ Animation animationFrom(const Skeleton& s, const Json& json) {
     return a;
 }
 
+void writeCurve(Json& key, const Curve& c) {
+    if (c.type == Curve::Type::Stepped) key["curve"] = "stepped";
+    if (c.type == Curve::Type::Bezier) key["curve"] = {c.x1, c.y1, c.x2, c.y2};
+}
+
 Json toJson(const Skeleton& s, const Animation& a) {
     Json tracks = Json::array();
     for (const Track& t : a.tracks) {
         Json keys = Json::array();
         for (const Key& k : t.keys) {
             Json key{{"time", k.time}, {"value", k.value}};
-            const Curve& c = k.curve;
-            if (c.type == Curve::Type::Stepped) key["curve"] = "stepped";
-            if (c.type == Curve::Type::Bezier) key["curve"] = {c.x1, c.y1, c.x2, c.y2};
+            writeCurve(key, k.curve);
             keys.push_back(std::move(key));
         }
         tracks.push_back({{isSlotChannel(t.channel) ? "slot" : "bone", targetName(s, t)},
@@ -449,6 +623,15 @@ Json toJson(const Skeleton& s, const Animation& a) {
                           {"keys", std::move(keys)}});
     }
     Json json{{"name", a.name}, {"duration", a.duration}, {"tracks", std::move(tracks)}};
+    for (const DeformTrack& t : a.deforms) {
+        Json keys = Json::array();
+        for (const DeformKey& k : t.keys) {
+            Json key{{"time", k.time}, {"offsets", pointsToJson(k.offsets)}};
+            writeCurve(key, k.curve);
+            keys.push_back(std::move(key));
+        }
+        json["deforms"].push_back({{"slot", s.slots[t.slot].name}, {"attachment", t.attachment}, {"keys", std::move(keys)}});
+    }
     for (const AttachmentKey& k : a.attachments)
         json["attachments"].push_back({{"time", k.time}, {"slot", s.slots[k.slot].name}, {"attachment", k.attachment}});
     for (const DrawOrderKey& k : a.drawOrders)
@@ -489,6 +672,17 @@ void deleteBone(Skeleton& s, int index) {
     }
     deleteSlots(s, [&](const Slot& slot) { return remap[slot.bone] < 0; });
     for (Slot& slot : s.slots) slot.bone = remap[slot.bone];
+    for (Skin& skin : s.skins)
+        for (Skin::Entry& e : skin.entries)
+            for (auto& influences : e.attachment.mesh.weights) {
+                std::erase_if(influences, [&](const Influence& i) { return remap[i.bone] < 0; });
+                double sum = 0;
+                for (Influence& i : influences) {
+                    i.bone = remap[i.bone];
+                    sum += i.weight;
+                }
+                for (Influence& i : influences) i.weight /= sum;
+            }
 }
 
 void apply(Skeleton& s, const Json& command) {
@@ -586,6 +780,7 @@ void apply(Skeleton& s, const Json& command) {
             checkKeys(command, {"op", "slot", "skin", "name"});
             if (entry == skin.entries.end()) fail("no attachment named '" + name + "'");
             skin.entries.erase(entry);
+            checkDeforms(s);
             return;
         }
         checkKeys(command, {"op", "slot", "skin", "name", "image", "x", "y", "rotation", "scaleX", "scaleY", "width", "height"});
@@ -594,8 +789,42 @@ void apply(Skeleton& s, const Json& command) {
         readAttachment(command, a);
         if (entry == skin.entries.end()) skin.entries.push_back({slot, a});
         else entry->attachment = a;
+    } else if (op == "set_mesh" || op == "grid_mesh" || op == "auto_weights" || op == "delete_mesh") {
+        const int slot = slotOrFail(s, stringAt(command, "slot"));
+        const std::string name = stringAt(command, "name");
+        Skin& skin = skinOrFail(s, command.contains("skin") ? stringAt(command, "skin") : kDefaultSkin);
+        Attachment* a = nullptr;
+        for (Skin::Entry& e : skin.entries)
+            if (e.slot == slot && e.attachment.name == name) a = &e.attachment;
+        if (!a) fail("no attachment named '" + name + "' in skin '" + skin.name + "'");
+        if (op == "set_mesh") {
+            checkKeys(command, {"op", "slot", "skin", "name", "points", "triangles", "weights"});
+            a->mesh = meshFrom(s, command);
+        } else if (op == "grid_mesh") {
+            checkKeys(command, {"op", "slot", "skin", "name", "columns", "rows"});
+            const double columns = numberAt(command, "columns"), rows = numberAt(command, "rows");
+            for (const double n : {columns, rows})
+                if (n != std::floor(n) || n < 1 || n > 50) fail("'columns' and 'rows' must be whole numbers from 1 to 50");
+            a->mesh = gridMesh(*a, static_cast<int>(columns), static_cast<int>(rows));
+        } else if (op == "auto_weights") {
+            checkKeys(command, {"op", "slot", "skin", "name", "bones"});
+            if (!a->hasMesh()) fail("'" + name + "' has no mesh");
+            if (!command.contains("bones") || !command["bones"].is_array() || command["bones"].empty())
+                fail("'bones' must be a non-empty array of bone names");
+            std::vector<int> bones;
+            for (const Json& bone : command["bones"]) {
+                if (!bone.is_string()) fail("'bones' must be a non-empty array of bone names");
+                const int index = boneOrFail(s, bone.get<std::string>());
+                if (std::find(bones.begin(), bones.end(), index) == bones.end()) bones.push_back(index);
+            }
+            autoWeights(s, slot, *a, bones);
+        } else {
+            checkKeys(command, {"op", "slot", "skin", "name"});
+            a->mesh = {};
+        }
+        checkDeforms(s);
     } else if (op == "set_attachment_key" || op == "delete_attachment_key" || op == "set_draw_order_key" ||
-               op == "delete_draw_order_key" || op == "set_event" || op == "delete_event") {
+               op == "set_deform_key" || op == "delete_deform_key" || op == "delete_draw_order_key" || op == "set_event" || op == "delete_event") {
         applyDiscreteKeyCommand(s, command, op);
     } else if (op == "set_key" || op == "move_key" || op == "delete_key") {
         applyKeyCommand(s, command, op);
@@ -633,6 +862,7 @@ Json toJson(const Skeleton& skeleton) {
             Json j{{"slot", skeleton.slots[e.slot].name}, {"name", e.attachment.name}, {"image", e.attachment.image}};
             for (const AttachmentField& f : kAttachmentFields)
                 if (e.attachment.*(f.member) != f.fallback) j[f.name] = e.attachment.*(f.member);
+            if (e.attachment.hasMesh()) j["mesh"] = toJson(skeleton, e.attachment.mesh);
             attachments.push_back(std::move(j));
         }
         json["skins"].push_back({{"name", skin.name}, {"attachments", std::move(attachments)}});
@@ -667,12 +897,16 @@ Skeleton fromJson(const Json& json) {
         }
         Skin& skin = skinOrFail(s, name);
         for (const Json& a : arrayOrEmpty(j, "attachments")) {
-            checkKeys(a, {"slot", "name", "image", "x", "y", "rotation", "scaleX", "scaleY", "width", "height"});
+            checkKeys(a, {"slot", "name", "image", "x", "y", "rotation", "scaleX", "scaleY", "width", "height", "mesh"});
             Skin::Entry entry{slotOrFail(s, stringAt(a, "slot")), {}};
             entry.attachment.name = stringAt(a, "name");
             if (entry.attachment.name.empty()) fail("attachment name must not be empty");
             if (skin.find(entry.slot, entry.attachment.name)) fail("duplicate attachment");
             readAttachment(a, entry.attachment);
+            if (a.contains("mesh")) {
+                checkKeys(objectOrFail(a["mesh"], "mesh"), {"points", "triangles", "weights"});
+                entry.attachment.mesh = meshFrom(s, a["mesh"]);
+            }
             skin.entries.push_back(std::move(entry));
         }
     }

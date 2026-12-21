@@ -18,7 +18,7 @@ namespace kukla {
 
 class Editor {
 public:
-    enum class Tool { Select, Move, Rotate, Create };
+    enum class Tool { Select, Move, Rotate, Create, Deform };
 
     explicit Editor(SDL_Window* window);
 
@@ -33,6 +33,8 @@ public:
     const Document& document() const { return doc_; }
     const std::string& selection() const { return selected_; }
     void select(const std::string& bone) { selected_ = bone; }
+    void selectSlot(const std::string& slot) { selectedSlot_ = slot; }
+    void setDeformRadius(float radius) { deformRadius_ = radius; }
     void setTool(Tool tool) { tool_ = tool; }
     // Shows an animation at a time; an empty name shows the setup pose.
     void showAnimation(const std::string& name, double time = 0);
@@ -77,6 +79,8 @@ private:
     void addImage(const std::filesystem::path& path);
     void slotsPanel();
     void slotInspector();
+    void meshInspector(const Slot& slot, const Attachment& attachment, const std::string& skin);
+    void handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
     const Attachment* shownAttachment(const Pose& pose, int slot) const;
     void drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world);
     int slotAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const;
@@ -131,6 +135,11 @@ private:
         Channel channel = Channel::Rotation;
         double time = 0;
     };
+    int meshColumns_ = 3, meshRows_ = 3;
+    float deformRadius_ = 30;
+    // Deform tool: how strongly each mesh point follows the mouse, and where it started.
+    std::vector<double> deformPull_;
+    std::vector<Vec2> deformStart_;
     std::optional<KeyRef> key_;
     bool keyDragging_ = false;
     std::string animationName_;
