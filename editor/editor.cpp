@@ -1,5 +1,6 @@
 #include "editor.h"
 
+#include "layers.h"
 #include "mesh.h"
 
 #include <SDL3/SDL.h>
@@ -151,35 +152,40 @@ void Editor::showDialog(Dialog dialog) {
     };
     static constexpr SDL_DialogFileFilter skeletons[] = {{"Kukla skeleton", "json"}};
     static constexpr SDL_DialogFileFilter pictures[] = {{"PNG image", "png"}};
-    const auto* filters = dialog == Dialog::Image ? pictures : skeletons;
+    static constexpr SDL_DialogFileFilter layered[] = {{"Photoshop file or PNG images", "psd;png"}};
+    const auto* filters = dialog == Dialog::Image ? pictures : dialog == Dialog::Layers ? layered : skeletons;
     const auto callback = [](void* data, const char* const* files, int) {
         const std::unique_ptr<Request> request(static_cast<Request*>(data));
         const std::lock_guard lock(request->result->mutex);
         if (!files) {
             request->result->error = SDL_GetError();
         } else if (files[0]) {
-            request->result->path = {request->dialog, files[0]};
+            std::vector<std::filesystem::path> paths;
+            for (; *files; ++files) paths.emplace_back(*files);
+            request->result->paths = {request->dialog, std::move(paths)};
         }
     };
     auto* request = new Request{dialog_, dialog};
     if (dialog != Dialog::Save)
-        SDL_ShowOpenFileDialog(callback, request, window_, filters, 1, nullptr, false);
+        SDL_ShowOpenFileDialog(callback, request, window_, filters, 1, nullptr, dialog == Dialog::Layers);
     else
         SDL_ShowSaveFileDialog(callback, request, window_, filters, 1, nullptr);
 }
 
 void Editor::pollDialog() {
-    std::optional<std::pair<Dialog, std::string>> path;
+    std::optional<std::pair<Dialog, std::vector<std::filesystem::path>>> paths;
     {
         const std::lock_guard lock(dialog_->mutex);
-        path.swap(dialog_->path);
+        paths.swap(dialog_->paths);
         if (!dialog_->error.empty()) error_ = std::exchange(dialog_->error, {});
     }
-    if (!path) return;
+    if (!paths) return;
     attempt([&] {
-        if (path->first == Dialog::Open) open(path->second);
-        else if (path->first == Dialog::Image) addImage(path->second);
-        else doc_.save(path->second);
+        const std::filesystem::path& first = paths->second.front();
+        if (paths->first == Dialog::Open) open(first);
+        else if (paths->first == Dialog::Image) addImage(first);
+        else if (paths->first == Dialog::Layers) importLayers(paths->second);
+        else doc_.save(first);
     });
 }
 
@@ -220,6 +226,71 @@ void Editor::addImage(const std::filesystem::path& path) {
           {"image", std::filesystem::proximate(path, folder).generic_string()},
           {"rotation", round2(upright)}, {"width", image.width}, {"height", image.height}}}));
     selectedSlot_ = name;
+}
+
+void Editor::importLayers(const std::vector<std::filesystem::path>& input) {
+    if (doc_.path().empty()) throw std::runtime_error("Save the skeleton first: image paths are relative to it.");
+    if (input.empty()) return;
+    std::vector<std::filesystem::path> paths = input;
+    std::sort(paths.begin(), paths.end());
+    const bool psd = paths.size() == 1 && SDL_strcasecmp(paths[0].extension().string().c_str(), ".psd") == 0;
+    const LayeredImage image = psd ? readPsd(paths[0]) : readCanvasImages(paths);
+
+    // Never over existing files: every import gets a folder of its own.
+    const auto folder = std::filesystem::absolute(doc_.path()).parent_path();
+    const std::string base = psd ? paths[0].stem().string() : "layers";
+    std::string name = base;
+    for (int i = 2; std::filesystem::exists(folder / name); ++i) name = base + std::to_string(i);
+    std::filesystem::create_directories(folder / name);
+
+    const Skeleton& s = doc_.skeleton();
+    Json commands = Json::array();
+    std::string bone = s.bones.empty() ? "root" : s.bones[std::max(s.find(selected_), 0)].name;
+    if (s.bones.empty()) commands.push_back({{"op", "create_bone"}, {"name", bone}});
+    const Affine world = s.bones.empty() ? Affine{} : s.worldTransforms()[s.find(bone)];
+    if (!world.invertible()) throw std::runtime_error("The bone '" + bone + "' has no size in the setup pose.");
+    const double upright = -std::atan2(world.c, world.a) * kDegrees;
+    std::set<std::string> taken;
+    for (const Slot& slot : s.slots) taken.insert(slot.name);
+    for (const ImageLayer& layer : image.layers) {
+        // Names become file names too, so keep only what is safe there.
+        std::string clean;
+        for (const char c : layer.name) clean += std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32 ? '_' : c;
+        while (!clean.empty() && (clean.front() == '.' || clean.front() == ' ')) clean.erase(0, 1);
+        while (!clean.empty() && (clean.back() == '.' || clean.back() == ' ')) clean.pop_back();
+        if (clean.empty()) clean = "layer";
+        std::string slot = clean;
+        for (int i = 2; taken.contains(slot); ++i) slot = clean + std::to_string(i);
+        taken.insert(slot);
+
+        SDL_Surface* surface = SDL_CreateSurfaceFrom(layer.width, layer.height, SDL_PIXELFORMAT_RGBA32,
+                                                     const_cast<uint8_t*>(layer.pixels.data()), layer.width * 4);
+        const auto file = folder / name / (slot + ".png");
+        const bool saved = surface && SDL_SavePNG(surface, file.string().c_str());
+        SDL_DestroySurface(surface);
+        if (!saved) throw std::runtime_error("cannot save " + file.string() + ": " + SDL_GetError());
+
+        const Vec2 at = world.inverse().apply({layer.x + layer.width / 2.0 - image.width / 2.0, image.height - layer.y - layer.height / 2.0});
+        commands.push_back({{"op", "create_slot"}, {"name", slot}, {"bone", bone}, {"attachment", slot}});
+        commands.push_back({{"op", "set_attachment"}, {"slot", slot}, {"name", slot}, {"image", name + "/" + slot + ".png"},
+                            {"x", round2(at.x)}, {"y", round2(at.y)}, {"rotation", round2(upright)},
+                            {"width", layer.width}, {"height", layer.height}});
+    }
+    doc_.executeAll(commands);
+    selected_ = bone;
+    selectedSlot_.clear();
+    showAnimation({});
+    fitFrames_ = 1;
+}
+
+void Editor::drop(const std::vector<std::filesystem::path>& paths) {
+    if (paths.empty()) return;
+    const std::string kind = paths[0].extension().string();
+    if (kind == ".json") return confirmDiscard([this, path = paths[0]] { attempt([&] { open(path); }); });
+    attempt([&] {
+        if (paths.size() == 1 && SDL_strcasecmp(kind.c_str(), ".png") == 0) addImage(paths[0]);
+        else importLayers(paths);
+    });
 }
 
 void Editor::confirmDiscard(std::function<void()> next) {
@@ -425,6 +496,9 @@ void Editor::slotsPanel() {
     if (ImGui::Begin("Slots")) {
         const Skeleton& s = doc_.skeleton();
         if (ImGui::Button("Add Image...")) showDialog(Dialog::Image);
+        ImGui::SameLine();
+        if (ImGui::Button("Import Layers...")) showDialog(Dialog::Layers);
+        ImGui::SetItemTooltip("A Photoshop file, or PNG images that were exported with the full canvas.\nEvery part lands where it was drawn. Files can also be dropped on the window.");
         const int current = s.findSlot(selectedSlot_);
         ImGui::BeginDisabled(current < 0);
         ImGui::SameLine();

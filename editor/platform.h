@@ -2,8 +2,11 @@
 
 #include <SDL3/SDL.h>
 
+#include <filesystem>
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace kukla {
 
@@ -26,6 +29,8 @@ public:
     // Saves the last frame passed to frame() as a PNG.
     void screenshot(const std::string& path);
 
+    // Files dropped on the window since the last call.
+    std::vector<std::filesystem::path> takeDrops() { return std::exchange(drops_, {}); }
     bool closeRequested() const { return closeRequested_; }
     void clearCloseRequest() { closeRequested_ = false; }
     SDL_Window* window() const { return window_; }
@@ -37,6 +42,7 @@ private:
     SDL_GLContext gl_ = nullptr;
     bool hidden_ = false;
     bool closeRequested_ = false;
+    std::vector<std::filesystem::path> dropping_, drops_;  // Being dropped, and complete.
     bool imguiSdl_ = false, imguiGl_ = false;
     std::string iniPath_;
 };

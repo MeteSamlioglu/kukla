@@ -25,6 +25,11 @@ public:
     explicit Editor(SDL_Window* window);
 
     void open(const std::filesystem::path& path);
+    // Files dropped on the window: opens a skeleton, adds an image or imports layers.
+    void drop(const std::vector<std::filesystem::path>& paths);
+    // Adds a Photoshop file's layers, or images exported from one canvas, at their places. The
+    // canvas stands on the X axis, centered. Images go to a new folder next to the skeleton.
+    void importLayers(const std::vector<std::filesystem::path>& paths);
     // Draws only the character over the whole window: `frames` poses side by side, evenly
     // spread over the shown animation, or the current pose when frames is 1.
     void drawRender(int frames);
@@ -51,11 +56,11 @@ public:
     ImVec2 worldToScreen(Vec2 world) const;
 
 private:
-    enum class Dialog { Open, Save, Image };
+    enum class Dialog { Open, Save, Image, Layers };
     // Shared with SDL's file dialog callback, which may outlive the editor.
     struct DialogResult {
         std::mutex mutex;
-        std::optional<std::pair<Dialog, std::string>> path;
+        std::optional<std::pair<Dialog, std::vector<std::filesystem::path>>> paths;
         std::string error;
     };
 

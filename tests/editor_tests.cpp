@@ -1,4 +1,6 @@
 // Drives the real editor in a hidden window with injected mouse and keyboard input.
+#include <fstream>
+
 #include "check.h"
 #include "editor.h"
 #include "platform.h"
@@ -216,6 +218,76 @@ int main(int argc, char** argv) {
         key(ImGuiKey_Delete);
         CHECK(mesh().points.size() == 4 && editor.document().skeleton().slots.size() == 1);
         key(ImGuiKey_Q);
+    }
+
+    // Layers land where they were drawn: from a Photoshop file and from images with the full canvas.
+    {
+        const auto folder = std::filesystem::path(tempFile()).replace_extension("");
+        std::filesystem::create_directories(folder);
+        std::string psd;
+        const auto number = [](uint32_t v, int bytes) { std::string s; while (bytes--) s += static_cast<char>(v >> (8 * bytes)); return s; };
+        // name, left, top, width, height, flags, divider, packed. The layers of a hidden group stay out.
+        struct L { const char* name; int x, y, w, h, flags, divider; bool packed; };
+        const L layers[] = {{"back", 10, 20, 30, 40, 0, 0, false}, {"</Layer group>", 0, 0, 0, 0, 0, 3, false}, {"secret", 0, 0, 5, 5, 0, 0, false},
+                            {"group", 0, 0, 0, 0, 2, 1, false}, {"kol/sol", 50, 60, 200, 8, 0, 0, true}, {"off", 1, 1, 4, 4, 2, 0, false}};
+        std::string records, data;
+        for (const L& l : layers) {
+            std::string planes;
+            records += number(l.y, 4) + number(l.x, 4) + number(l.y + l.h, 4) + number(l.x + l.w, 4) + number(4, 2);
+            for (const int id : {-1, 0, 1, 2}) {
+                std::string plane = number(l.packed, 2);
+                const char value = static_cast<char>(id < 0 ? 255 : 50 * (id + 1));
+                if (l.packed) {
+                    for (int y = 0; y < l.h; ++y) plane += number(4, 2);
+                    for (int y = 0; y < l.h; ++y) plane += std::string{static_cast<char>(-127), value, static_cast<char>(-(l.w - 128 - 1)), value};
+                } else {
+                    plane += std::string(static_cast<size_t>(l.w) * l.h, value);
+                }
+                records += number(id, 2) + number(static_cast<uint32_t>(plane.size()), 4);
+                planes += plane;
+            }
+            data += planes;
+            const std::string name = l.name;
+            std::string extra = number(0, 4) + number(0, 4) + static_cast<char>(name.size()) + name;
+            while ((extra.size() - 8) % 4) extra += '\0';
+            if (l.divider) extra += "8BIMlsct" + number(4, 4) + number(l.divider, 4);
+            records += "8BIMnorm" + number(255, 1) + number(0, 1) + number(l.flags, 1) + number(0, 1) + number(static_cast<uint32_t>(extra.size()), 4) + extra;
+        }
+        std::string info = number(std::size(layers), 2) + records + data;
+        if (info.size() % 2) info += '\0';
+        const std::string section = number(static_cast<uint32_t>(info.size()), 4) + info + number(0, 4);
+        psd = "8BPS" + number(1, 2) + std::string(6, '\0') + number(3, 2) + number(300, 4) + number(400, 4) + number(8, 2) + number(3, 2) +
+              number(0, 4) + number(0, 4) + number(static_cast<uint32_t>(section.size()), 4) + section;
+        std::ofstream(folder / "queen.psd", std::ios::binary) << psd;
+        Document empty;
+        empty.save(folder / "test.kukla.json");
+        editor.open(folder / "test.kukla.json");
+        editor.drop({folder / "queen.psd"});
+        step();
+        const Skeleton& s = editor.document().skeleton();
+        CHECK(s.slots.size() == 2 && s.slots[0].name == "back" && s.slots[1].name == "kol_sol");
+        const auto middle = [&](int slot) { const Affine a = s.worldTransforms()[s.slots[slot].bone] * s.attachment(slot, s.slots[slot].attachment, "")->placement(); return Vec2{a.x, a.y}; };
+        CHECK(near(middle(0).x, 25 - 200) && near(middle(0).y, 300 - 40));
+        CHECK(near(middle(1).x, 150 - 200) && near(middle(1).y, 300 - 64));
+        CHECK(std::filesystem::exists(folder / "queen" / "kol_sol.png"));
+
+        // The same bone, turned: images stay upright and in place. Undo is one step.
+        std::vector<std::filesystem::path> files;
+        for (int i = 0; i < 2; ++i) {
+            SDL_Surface* canvas = SDL_CreateSurface(100, 100, SDL_PIXELFORMAT_RGBA32);
+            const SDL_Rect part{10 + 50 * i, 20, 20, 30};
+            SDL_FillSurfaceRect(canvas, &part, 0xFFFFFFFF);
+            files.push_back(folder / (i ? "b.png" : "a.png"));
+            SDL_SavePNG(canvas, files.back().string().c_str());
+            SDL_DestroySurface(canvas);
+        }
+        editor.importLayers(files);
+        CHECK(s.slots.size() == 4 && near(middle(2).x, 20 - 50) && near(middle(3).x, 70 - 50) && near(middle(3).y, 65));
+        key(ImGuiKey_Z, true);
+        CHECK(editor.document().skeleton().slots.size() == 2);
+        std::filesystem::resize_file(folder / "queen.psd", psd.size() / 2);
+        CHECK_THROWS(editor.importLayers({folder / "queen.psd"}));
+        std::filesystem::remove_all(folder);
     }
 
     // Another program edits the open file: the editor follows, and undo brings it back.

@@ -54,6 +54,7 @@ int main(int argc, char** argv) try {
     }
     while (!editor.shouldQuit()) {
         platform.frame([&] { editor.draw(); });
+        editor.drop(platform.takeDrops());
         if (platform.closeRequested()) {
             platform.clearCloseRequest();
             editor.requestQuit();

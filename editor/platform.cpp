@@ -101,6 +101,8 @@ void Platform::frame(const std::function<void()>& ui, const std::function<void()
         if (!hidden_) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             closeRequested_ = true;
+        if (event.type == SDL_EVENT_DROP_FILE) dropping_.emplace_back(event.drop.data);
+        if (event.type == SDL_EVENT_DROP_COMPLETE) drops_ = std::exchange(dropping_, {});
     }
     if (!hidden_ && (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) SDL_Delay(20);
 
