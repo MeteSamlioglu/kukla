@@ -14,14 +14,14 @@ nlohmann/json ilk yapılandırmada resmi GitHub depolarından, sabit sürümlerl
 
 ## Demo
 
-    build/kukla-demo examples/pitir/pitir.kukla.json
+    build/kukla-demo examples/poyraz/poyraz.kukla.json
 
-Tuşlar: 1-9 dosyadaki animasyonları sırayla oynatır, C kalabalık sahneyi açar. Pıtır'da
+Tuşlar: 1-9 dosyadaki animasyonları sırayla oynatır, C kalabalık sahneyi açar. Kral Poyraz'da
 1 bekleme, 2 el sallama, 3 sevinç, 4 alkış, 5 üzüntü, 6 şaşırma, 7 düşünme, 8 uyku.
 `--record klasör` hepsini PNG kareleri olarak kaydeder.
 
-Pıtır, Kukla için çizilmiş özgün bir maskottur. Çizimi ve animasyonları
-`examples/pitir/source` içindeki `art.mjs` (Chrome gerekir) ve `rig.mjs` üretir. `rig.mjs`
+Kral Poyraz ve Pıtır, Kukla için çizilmiş özgün karakterlerdir. Çizimlerini ve animasyonlarını
+`examples/poyraz/source` ve `examples/pitir/source` içindeki `art.mjs` (Chrome gerekir) ve `rig.mjs` üretir. `rig.mjs`
 yeniden çalıştırılırsa dosyada editörle yapılan değişikliklerin üzerine yazar.
 
 ## Yapı

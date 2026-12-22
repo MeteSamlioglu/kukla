@@ -126,7 +126,7 @@ public:
         for (size_t slot = 0; slot < setup.slots.size(); ++slot)
             if (const Attachment* a = s.attachment(static_cast<int>(slot), setup.slots[slot].attachment, kDefaultSkin))
                 for (const Vec2 p : s.worldPoints(static_cast<int>(slot), *a, setup, world)) top = std::max(top, p.y);
-        scale_ = 500 / top;
+        scale_ = 580 / top;
         hero_.play(0, "idle", true);
         for (int i = 0; i < 50; ++i) {
             crowd_.emplace_back(s);
@@ -169,7 +169,7 @@ public:
         SDL_RenderGeometry(r, nullptr, corners, 4, sky, 6);
         if (showCrowd_) {
             for (size_t i = 0; i < crowd_.size(); ++i)
-                characters.draw(crowd_[i].pose(), 63 + 66.0 * static_cast<double>(i % 10), 250 + 145.0 * static_cast<double>(i / 10), scale_ * 0.21);
+                characters.draw(crowd_[i].pose(), 63 + 66.0 * static_cast<double>(i % 10), 250 + 145.0 * static_cast<double>(i / 10), scale_ * 0.18);
             text(r, "50 characters, one skeleton", 60, 3);
             return;
         }
