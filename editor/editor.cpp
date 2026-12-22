@@ -698,6 +698,16 @@ void Editor::slotInspector() {
                 execute({{"op", "set_slot"}, {"name", slot.name}, {"bone", pose.bones[i].name}});
         ImGui::EndCombo();
     }
+    if (ImGui::BeginCombo("Cut To", slot.clip < 0 ? "(none)" : doc_.skeleton().slots[slot.clip].name.c_str())) {
+        const auto cut = [&](const std::string& to) { execute({{"op", "set_slot"}, {"name", slot.name}, {"clip", to}}); };
+        if (ImGui::Selectable("(none)", slot.clip < 0)) cut("");
+        for (size_t i = 0; i < pose.slots.size(); ++i) {
+            const std::string name = doc_.skeleton().slots[i].name;
+            if (static_cast<int>(i) != index && ImGui::Selectable(name.c_str(), static_cast<int>(i) == slot.clip)) cut(name);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Shows only what lies inside the mesh of another slot: a pupil inside the white of its eye.");
     int blend = static_cast<int>(slot.blend);
     if (ImGui::Combo("Blend", &blend, "Normal\0Additive\0Multiply\0Screen\0"))
         execute({{"op", "set_slot"}, {"name", slot.name}, {"blend", blendName(static_cast<Blend>(blend))}});
@@ -2198,15 +2208,11 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
         const ImU32 tint = ImGui::ColorConvertFloat4ToU32({channel(0), channel(1), channel(2), channel(3)});
         list->AddCallback(setBlend, reinterpret_cast<void*>(static_cast<intptr_t>(s.slots[index].blend)));
         list->PushTexture(static_cast<ImTextureID>(image.texture));
-        // One vertex per triangle corner keeps the indices simple; meshes here are small.
-        const int count = static_cast<int>(mesh.triangles.size()) * 3;
+        const std::vector<DrawPoint> corners = s.drawPoints(index, pose, world, skin_);
+        const int count = static_cast<int>(corners.size());
         list->PrimReserve(count, count);
-        for (const auto& t : mesh.triangles)
-            for (const int i : t)
-                list->PrimVtx(worldToScreen(points[i]),
-                              {static_cast<float>(mesh.points[i].x / a->width + 0.5),
-                               static_cast<float>(0.5 - mesh.points[i].y / a->height)},
-                              tint);
+        for (const DrawPoint& p : corners)
+            list->PrimVtx(worldToScreen(p.position), {static_cast<float>(p.texture.x), static_cast<float>(p.texture.y)}, tint);
         list->PopTexture();
     }
     list->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);

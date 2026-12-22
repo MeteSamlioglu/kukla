@@ -46,21 +46,17 @@ public:
         for (const int slot : pose.drawOrder) {
             const Attachment* a = skeleton_.attachment(slot, pose.slots[slot].attachment, kDefaultSkin);
             if (!a) continue;
-            const Mesh mesh = a->geometry();
-            const std::vector<Vec2> points = skeleton_.worldPoints(slot, *a, pose, world);
             const Color& c = pose.slots[slot].color;
             const auto channel = [&](int i) { return static_cast<float>(c[i] * (i < 3 ? c[3] : 1)); };
             const SDL_FColor color{channel(0), channel(1), channel(2), channel(3)};
             std::vector<SDL_Vertex> vertices;
-            for (size_t i = 0; i < points.size(); ++i)
-                vertices.push_back({{static_cast<float>(x + points[i].x * scale), static_cast<float>(y - points[i].y * scale)},
-                                    color,
-                                    {static_cast<float>(mesh.points[i].x / a->width + 0.5),
-                                     static_cast<float>(0.5 - mesh.points[i].y / a->height)}});
+            for (const DrawPoint& p : skeleton_.drawPoints(slot, pose, world, kDefaultSkin))
+                vertices.push_back({{static_cast<float>(x + p.position.x * scale), static_cast<float>(y - p.position.y * scale)},
+                                    color, {static_cast<float>(p.texture.x), static_cast<float>(p.texture.y)}});
+            if (vertices.empty()) continue;
             SDL_Texture* image = texture(a->image, a->width * scale);
             SDL_SetTextureBlendMode(image, blendMode(skeleton_.slots[slot].blend));
-            SDL_RenderGeometry(renderer_, image, vertices.data(), static_cast<int>(vertices.size()),
-                               mesh.triangles.front().data(), static_cast<int>(mesh.triangles.size()) * 3);
+            SDL_RenderGeometry(renderer_, image, vertices.data(), static_cast<int>(vertices.size()), nullptr, 0);
         }
     }
 

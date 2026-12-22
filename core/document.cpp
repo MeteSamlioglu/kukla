@@ -171,6 +171,16 @@ void readSlot(const Skeleton& s, const Json& json, Slot& slot) {
     }
 }
 
+// Apart from the other fields, because a file may name a slot that comes later.
+void readClip(Skeleton& s, const Json& json, int slot) {
+    if (!json.contains("clip")) return;
+    const std::string name = stringAt(json, "clip");
+    const int clip = name.empty() ? -1 : s.findSlot(name);
+    if (!name.empty() && clip < 0) fail("no slot named '" + name + "'");
+    if (clip == slot) fail("a slot cannot be cut to its own shape");
+    s.slots[slot].clip = clip;
+}
+
 void addSlot(Skeleton& s, const Json& json) {
     Slot slot;
     slot.name = stringAt(json, "name");
@@ -452,6 +462,8 @@ void readAttachment(const Json& json, Attachment& a) {
 
 // Applies a new slot numbering; -1 drops the slot and everything that refers to it.
 void remapSlots(Skeleton& s, const std::vector<int>& remap) {
+    for (Slot& slot : s.slots)
+        if (slot.clip >= 0) slot.clip = remap[slot.clip];
     std::vector<Slot> slots(s.slots.size());
     size_t count = 0;
     for (size_t i = 0; i < remap.size(); ++i) {
@@ -857,6 +869,7 @@ void mirrorBone(Skeleton& s, const Json& command) {
             applyCommand(s, physics);
         }
     }
+    std::map<int, std::string> slotNames;
     for (size_t i = 0; i < before.slots.size(); ++i) {
         const Slot& slot = before.slots[i];
         if (!copied[slot.bone]) continue;
@@ -867,6 +880,7 @@ void mirrorBone(Skeleton& s, const Json& command) {
         Json create{{"op", "create_slot"}, {"name", name}, {"bone", names[before.bones[slot.bone].name]}, {"blend", blendName(slot.blend)}, {"color", slot.color}};
         if (!slot.attachment.empty()) create["attachment"] = slot.attachment;
         applyCommand(s, create);
+        slotNames[static_cast<int>(i)] = name;
         for (const Skin& skin : before.skins)
             for (const Skin::Entry& e : skin.entries) {
                 if (e.slot != static_cast<int>(i)) continue;
@@ -888,6 +902,9 @@ void mirrorBone(Skeleton& s, const Json& command) {
                 applyCommand(s, mesh);
             }
     }
+    for (const auto& [from, name] : slotNames)
+        if (const int clip = before.slots[from].clip; clip >= 0)
+            applyCommand(s, {{"op", "set_slot"}, {"name", name}, {"clip", slotNames.contains(clip) ? slotNames[clip] : before.slots[clip].name}});
 }
 
 void applyCommand(Skeleton& s, const Json& command) {
@@ -958,8 +975,9 @@ void applyCommand(Skeleton& s, const Json& command) {
         checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color"});
         addSlot(s, command);
     } else if (op == "set_slot") {
-        checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color"});
+        checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color", "clip"});
         readSlot(s, command, s.slots[slotOrFail(s, stringAt(command, "name"))]);
+        readClip(s, command, slotOrFail(s, stringAt(command, "name")));
     } else if (op == "rename_slot") {
         checkKeys(command, {"op", "name", "to"});
         const int slot = slotOrFail(s, stringAt(command, "name"));
@@ -1100,6 +1118,7 @@ Json toJson(const Skeleton& skeleton) {
         if (!slot.attachment.empty()) j["attachment"] = slot.attachment;
         if (slot.blend != Blend::Normal) j["blend"] = blendName(slot.blend);
         if (slot.color != Color{1, 1, 1, 1}) j["color"] = slot.color;
+        if (slot.clip >= 0) j["clip"] = skeleton.slots[slot.clip].name;
         json["slots"].push_back(std::move(j));
     }
     for (const Skin& skin : skeleton.skins) {
@@ -1140,9 +1159,10 @@ Skeleton fromJson(const Json& json) {
         setPhysics(s, p);
     }
     for (const Json& slot : arrayOrEmpty(json, "slots")) {
-        checkKeys(slot, {"name", "bone", "attachment", "blend", "color"});
+        checkKeys(slot, {"name", "bone", "attachment", "blend", "color", "clip"});
         addSlot(s, slot);
     }
+    for (size_t i = 0; i < s.slots.size(); ++i) readClip(s, json["slots"][i], static_cast<int>(i));
     for (const Json& j : arrayOrEmpty(json, "skins")) {
         checkKeys(j, {"name", "attachments"});
         const std::string name = stringAt(j, "name");

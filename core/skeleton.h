@@ -47,6 +47,7 @@ struct Slot {
     Color color{1, 1, 1, 1};
     Blend blend = Blend::Normal;
     std::string attachment;  // Shown in the setup pose; empty for none.
+    int clip = -1;  // Slot whose shape this one is cut to, such as the white of an eye; -1 for none.
 };
 
 struct Influence {
@@ -204,6 +205,11 @@ struct PhysicsConstraint {
     double mix = 1;
 };
 
+struct DrawPoint {
+    Vec2 position;  // In the world.
+    Vec2 texture;   // 0 to 1, from the top left of the image.
+};
+
 struct Pose {
     std::vector<Bone> bones;
     struct SlotState {
@@ -239,6 +245,9 @@ struct Skeleton {
     // The points of attachment.geometry() in the world, deformed and moved by the bones.
     std::vector<Vec2> worldPoints(int slot, const Attachment& attachment, const Pose& pose,
                                   const std::vector<Affine>& world) const;
+    // What to draw for a slot in this pose: corners of triangles, three by three, already cut to
+    // the shape of its clip slot. Nothing when the slot is empty or its clip slot shows nothing.
+    std::vector<DrawPoint> drawPoints(int slot, const Pose& pose, const std::vector<Affine>& world, const std::string& skin) const;
     std::vector<Affine> worldTransforms() const { return kukla::worldTransforms(bones); }
 };
 

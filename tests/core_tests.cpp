@@ -427,6 +427,40 @@ static void mirroring() {
     CHECK_THROWS(doc.execute(Json::parse(R"({"op":"mirror_bone","name":"arm_left"})")));
 }
 
+static void clipping() {
+    Document doc;
+    doc.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"a"},{"op":"create_bone","name":"b"},
+        {"op":"create_slot","name":"pupil","bone":"b","attachment":"p"},{"op":"create_slot","name":"white","bone":"a","attachment":"w"},
+        {"op":"set_attachment","slot":"pupil","name":"p","image":"p.png","width":20,"height":20},
+        {"op":"set_attachment","slot":"white","name":"w","image":"w.png","width":100,"height":100},
+        {"op":"grid_mesh","slot":"white","name":"w","columns":4,"rows":3},
+        {"op":"set_slot","name":"pupil","clip":"white"}])"));
+    const auto drawn = [&](double x, double scale) {  // Area, and whether textures still fit their places.
+        Pose pose = doc.skeleton().pose(nullptr, 0);
+        const int slot = doc.skeleton().findSlot("pupil");
+        pose.bones[1].x = x;
+        pose.bones[0].scaleX = scale;
+        const auto points = doc.skeleton().drawPoints(slot, pose, worldTransforms(pose.bones), "");
+        double area = 0;
+        for (size_t i = 0; i < points.size(); i += 3) {
+            const Vec2 a = points[i].position, b = points[i + 1].position, c = points[i + 2].position;
+            area += std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
+        }
+        for (const DrawPoint& p : points) CHECK(std::abs(p.texture.x - ((p.position.x - x) / 20 + 0.5)) < 1e-6 && std::abs(p.texture.y - (0.5 - p.position.y / 20)) < 1e-6);
+        return area;
+    };
+    CHECK(std::abs(drawn(0, 1) - 400) < 1e-6 && std::abs(drawn(50, 1) - 200) < 1e-6 && drawn(80, 1) == 0);
+    CHECK(std::abs(drawn(50, -1) - 200) < 1e-6 && std::abs(drawn(20, 0.4) - 200) < 1e-6);
+    // The link survives saving, reordering and renaming, and goes with its slot.
+    CHECK(toJson(fromJson(toJson(doc.skeleton()))) == toJson(doc.skeleton()));
+    doc.executeAll(Json::parse(R"([{"op":"move_slot","name":"pupil","to":1},{"op":"rename_slot","name":"white","to":"ball"}])"));
+    CHECK(doc.skeleton().slots[1].clip == 0 && std::abs(drawn(50, 1) - 200) < 1e-6);
+    CHECK_THROWS(doc.execute(Json::parse(R"({"op":"set_slot","name":"pupil","clip":"pupil"})")));
+    doc.execute(Json::parse(R"({"op":"delete_slot","name":"ball"})"));
+    CHECK(doc.skeleton().slots[0].clip == -1);
+}
+
 int main() {
     transforms();
     commands();
@@ -455,6 +489,7 @@ int main() {
 
     meshEditing();
     mirroring();
+    clipping();
 
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;

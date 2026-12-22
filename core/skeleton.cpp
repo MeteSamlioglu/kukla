@@ -191,6 +191,58 @@ std::vector<Vec2> Skeleton::worldPoints(int slot, const Attachment& a, const Pos
     return points;
 }
 
+namespace {
+
+double side(Vec2 a, Vec2 b, Vec2 p) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); }
+
+// The part of a convex shape that lies left of the line from a to b.
+std::vector<DrawPoint> cut(const std::vector<DrawPoint>& shape, Vec2 a, Vec2 b) {
+    std::vector<DrawPoint> out;
+    for (size_t i = 0; i < shape.size(); ++i) {
+        const DrawPoint &p = shape[i], &q = shape[(i + 1) % shape.size()];
+        const double sp = side(a, b, p.position), sq = side(a, b, q.position);
+        if (sp >= 0) out.push_back(p);
+        if ((sp > 0 && sq < 0) || (sp < 0 && sq > 0)) {
+            const double t = sp / (sp - sq);
+            const auto mix = [t](Vec2 u, Vec2 v) { return Vec2{u.x + (v.x - u.x) * t, u.y + (v.y - u.y) * t}; };
+            out.push_back({mix(p.position, q.position), mix(p.texture, q.texture)});
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<DrawPoint> Skeleton::drawPoints(int slot, const Pose& pose, const std::vector<Affine>& world, const std::string& skin) const {
+    const Attachment* a = attachment(slot, pose.slots[slot].attachment, skin);
+    if (!a) return {};
+    const Mesh mesh = a->geometry();
+    const std::vector<Vec2> points = worldPoints(slot, *a, pose, world);
+    std::vector<DrawPoint> result;
+    for (const auto& t : mesh.triangles)
+        for (const int i : t) result.push_back({points[i], {mesh.points[i].x / a->width + 0.5, 0.5 - mesh.points[i].y / a->height}});
+    const int mask = slots[slot].clip;
+    if (mask < 0) return result;
+
+    // Every triangle is cut to every triangle of the mask; those do not overlap each other.
+    const Attachment* m = attachment(mask, pose.slots[mask].attachment, skin);
+    if (!m) return {};
+    const std::vector<Vec2> shape = worldPoints(mask, *m, pose, world);
+    const Mesh maskMesh = m->geometry();
+    std::vector<DrawPoint> clipped;
+    for (size_t i = 0; i + 2 < result.size(); i += 3)
+        for (const auto& t : maskMesh.triangles) {
+            std::array<Vec2, 3> c{shape[t[0]], shape[t[1]], shape[t[2]]};
+            const double area = side(c[0], c[1], c[2]);
+            if (std::abs(area) < 1e-9) continue;
+            if (area < 0) std::swap(c[1], c[2]);  // Mirrored.
+            std::vector<DrawPoint> part(result.begin() + static_cast<long>(i), result.begin() + static_cast<long>(i) + 3);
+            for (int k = 0; k < 3 && part.size() >= 3; ++k) part = cut(part, c[k], c[(k + 1) % 3]);
+            for (size_t k = 2; k < part.size(); ++k) clipped.insert(clipped.end(), {part[0], part[k - 1], part[k]});
+        }
+    return clipped;
+}
+
 std::vector<Vec2> DeformTrack::sample(double time) const {
     if (time <= keys.front().time) return keys.front().offsets;
     if (time >= keys.back().time) return keys.back().offsets;

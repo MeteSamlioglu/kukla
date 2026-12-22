@@ -40,7 +40,7 @@ Skeleton fromJson(const Json& json);
 //   {"op":"delete_physics","bone":"hair"}
 //
 //   {"op":"create_slot","name":"arm","bone":"arm","attachment":"arm","blend":"normal","color":[1,1,1,1]}
-//   {"op":"set_slot","name":"arm", ...same fields}
+//   {"op":"set_slot","name":"arm", ...same fields, "clip":"other slot"}   (cut to its shape; "" for none)
 //   {"op":"rename_slot","name":"arm","to":"arm_left"}
 //   {"op":"move_slot","name":"arm","to":0}       (position in the draw order, 0 is the back)
 //   {"op":"delete_slot","name":"arm"}
