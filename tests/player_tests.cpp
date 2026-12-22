@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
 #include "check.h"
 #include "document.h"
 #include "lint.h"
@@ -132,6 +136,42 @@ int main() {
             jumps += p.message.find("jumps") != std::string::npos;
         }
         CHECK(errors == 2 && jumps == 1 && problems.size() == 3);
+    }
+    {  // Physics: a jolt makes the bone swing, it settles, and the frame rate hardly matters.
+        Document d;
+        d.executeAll(Json::parse(R"([
+            {"op":"create_bone","name":"root"},
+            {"op":"create_bone","name":"hair","parent":"root","length":50,"rotation":-90},
+            {"op":"create_bone","name":"tip","parent":"hair","x":50,"length":40},
+            {"op":"set_physics","bone":"tip","inertia":0.8},
+            {"op":"set_physics","bone":"hair","stiffness":150},
+            {"op":"create_animation","name":"dash","duration":0.2},
+            {"op":"set_key","animation":"dash","bone":"root","channel":"x","time":0,"value":0},
+            {"op":"set_key","animation":"dash","bone":"root","channel":"x","time":0.2,"value":200}])"));
+        const auto run = [&](int fps, double seconds) {
+            Player p(d.skeleton());
+            p.play(0, "dash", false);
+            p.update(0);
+            double largest = 0;
+            for (int i = 0; i < std::lround(seconds * fps); ++i) {
+                p.update(1.0 / fps);
+                largest = std::max(largest, std::abs(p.pose().bones[1].rotation + 90));
+                CHECK(std::abs(p.pose().bones[1].rotation + 90) <= 60.001);
+            }
+            return std::pair{p.pose().bones, largest};
+        };
+        CHECK(run(60, 0.2).second > 15);
+        CHECK(run(60, 0.1).first[1].rotation < -100);  // Moving right, it trails to the left.
+        CHECK(std::abs(run(60, 4).first[1].rotation + 90) < 0.1 && std::abs(run(60, 4).first[2].rotation) < 0.1);
+        CHECK(std::abs(run(30, 0.3).first[1].rotation - run(120, 0.3).first[1].rotation) < 2);
+        CHECK(std::abs(run(20, 0.4).first[2].rotation - run(240, 0.4).first[2].rotation) < 4);
+        CHECK(run(2, 3).second <= 60.001);  // Long frames stay calm.
+
+        // Saved and loaded unchanged; gone with its bone.
+        CHECK(toJson(fromJson(toJson(d.skeleton()))) == toJson(d.skeleton()) && d.skeleton().physics.size() == 2);
+        CHECK_THROWS(d.execute(Json::parse(R"({"op":"set_physics","bone":"hair","inertia":2})")));
+        d.execute(Json::parse(R"({"op":"delete_bone","name":"tip"})"));
+        CHECK(d.skeleton().physics.size() == 1 && d.skeleton().physics[0].bone == 1);
     }
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;

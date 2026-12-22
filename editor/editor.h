@@ -12,6 +12,7 @@
 #include "agent.h"
 #include "document.h"
 #include "images.h"
+#include "physics.h"
 
 struct SDL_Window;
 
@@ -84,7 +85,7 @@ private:
     void menuBar();
     void dockspace();
     const Animation* animation() const { return doc_.skeleton().findAnimation(animation_); }
-    Pose currentPose() const { return doc_.skeleton().pose(animation(), time_); }
+    Pose currentPose() const;
     Json keyCommand(const char* op) const;  // Addresses the selected key.
     int targetIndex(const std::string& name, Channel channel) const;
     void watchFile();
@@ -94,6 +95,7 @@ private:
     std::string chatContext() const;
     void slotInspector();
     void ikInspector(int bone);
+    void physicsInspector(int bone);
     void meshInspector(const Slot& slot, const Attachment& attachment, const std::string& skin);
     void handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
     void weightInspector(const Slot& slot, const Attachment& attachment, const Json& command);
@@ -154,6 +156,7 @@ private:
     std::string animation_;
     double time_ = 0;
     bool playing_ = false, loop_ = true;
+    Physics physics_;  // Runs while playing; a paused pose is the plain animation.
     float rulerX_ = 0, rulerY_ = 0, rulerWidth_ = 1;
     double rulerDuration_ = 1;
     struct KeyRef {

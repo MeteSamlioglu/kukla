@@ -34,6 +34,10 @@ Skeleton fromJson(const Json& json);
 //   {"op":"create_ik","name":"foot","bone":"shin","target":"foot_target","chain":2,"bendUp":true,"mix":1}
 //   {"op":"set_ik","name":"foot", ...same fields}  {"op":"delete_ik","name":"foot"}
 //
+//   {"op":"set_physics","bone":"hair","stiffness":120,"damping":9,"inertia":0.5,"gravity":0,"limit":60,"mix":1}
+//                                                (adds or updates)
+//   {"op":"delete_physics","bone":"hair"}
+//
 //   {"op":"create_slot","name":"arm","bone":"arm","attachment":"arm","blend":"normal","color":[1,1,1,1]}
 //   {"op":"set_slot","name":"arm", ...same fields}
 //   {"op":"rename_slot","name":"arm","to":"arm_left"}

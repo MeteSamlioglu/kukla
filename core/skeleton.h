@@ -193,6 +193,17 @@ struct IkConstraint {
 // Turns the bones of one constraint. Lengths are exact unless a parent is stretched unevenly.
 void applyIk(const IkConstraint& ik, std::vector<Bone>& bones);
 
+// Lets a bone lag behind and swing while the game runs. At most one per bone.
+struct PhysicsConstraint {
+    int bone = 0;
+    double stiffness = 120;  // How hard it is pulled back to its animated place.
+    double damping = 9;      // How quickly the swinging dies down.
+    double inertia = 0.5;    // How much of the movement of its start throws it: 0 none, 1 all.
+    double gravity = 0;      // Pulls the tip down, in lengths of the bone per second squared.
+    double limit = 60;       // Largest turn away from the animated place, in degrees.
+    double mix = 1;
+};
+
 struct Pose {
     std::vector<Bone> bones;
     struct SlotState {
@@ -211,6 +222,7 @@ struct Skeleton {
     std::vector<Slot> slots;  // In setup draw order, back to front.
     std::vector<Skin> skins{{kDefaultSkin, {}}};
     std::vector<IkConstraint> iks;  // Applied in this order after the animation.
+    std::vector<PhysicsConstraint> physics;  // Applied last, by the Physics class.
     std::vector<Animation> animations;
 
     int find(const std::string& name) const;  // Bone index, -1 when missing.

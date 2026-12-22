@@ -46,63 +46,6 @@ function sample(keys, time) {
 }
 const FACTORS = new Set(['scaleX', 'scaleY']);
 
-function worldAt(tracks, extra, time) {
-  const world = {};
-  for (const b of bones) {
-    const v = (c) => (tracks[`${b.name}.${c}`] ? sample(tracks[`${b.name}.${c}`], time) : FACTORS.has(c) ? 1 : 0);
-    const r = (b.rotation + v('rotation') + (extra[b.name] ?? 0)) * RAD, sx = v('scaleX'), sy = v('scaleY');
-    const l = [Math.cos(r) * sx, -Math.sin(r) * sy, Math.sin(r) * sx, Math.cos(r) * sy, b.x + v('x'), b.y + v('y')];
-    const p = b.parent && world[b.parent];
-    world[b.name] = p ? [p[0] * l[0] + p[1] * l[2], p[0] * l[1] + p[1] * l[3], p[2] * l[0] + p[3] * l[2], p[2] * l[1] + p[3] * l[3],
-      p[0] * l[4] + p[1] * l[5] + p[4], p[2] * l[4] + p[3] * l[5] + p[5]] : l;
-  }
-  return world;
-}
-function simulate(tracks, duration, loop) {
-  const STEP = 1 / 120, count = Math.round(duration / STEP), passes = loop ? 4 : 1;
-  const state = Object.fromEntries(SOFT.map(([n]) => [n, { a: 0, v: 0, past: [] }]));
-  const result = Object.fromEntries(SOFT.map(([n]) => [n, []]));
-  for (let pass = 0; pass < passes; ++pass) for (let i = 0; i <= count; ++i) {
-    if (loop && i === count && pass < passes - 1) break;
-    const extra = Object.fromEntries(SOFT.map(([n]) => [n, state[n].a]));
-    const world = worldAt(tracks, extra, i * STEP);
-    for (const [name, k, c, follow, limit] of SOFT) {
-      const s = state[name], b = boneAt[name], p = world[b.parent], w = world[name];
-      s.past.push([w[4], w[5], Math.atan2(p[2], p[0])]);
-      if (s.past.length > 9) s.past.shift();
-      let push = 0;
-      if (s.past.length === 9) {  // Second differences over a few steps, so key corners do not kick.
-        const [o, m, n] = [s.past[0], s.past[4], s.past[8]], h = (4 * STEP) ** 2;
-        const turn = (d) => Math.atan2(Math.sin(d), Math.cos(d));
-        const ax = (n[0] - 2 * m[0] + o[0]) / h, ay = (n[1] - 2 * m[1] + o[1]) / h;
-        const spin = (turn(n[2] - m[2]) - turn(m[2] - o[2])) / h, len = Math.max(b.length, 40), dir = Math.atan2(w[2], w[0]);
-        push = -(Math.cos(dir) * ay - Math.sin(dir) * ax) / len - spin * 0.6;
-      }
-      s.v += (clamp(push * follow, -90, 90) / RAD - k * s.a - c * s.v) * STEP;
-      s.a += s.v * STEP;
-      if (Math.abs(s.a) > limit) { s.a = Math.sign(s.a) * limit; s.v *= 0.4; }
-      if (pass === passes - 1) result[name].push(s.a);
-    }
-  }
-  for (const [name] of SOFT) {
-    const r = result[name];
-    if (!loop) for (let i = 0; i < r.length; ++i) r[i] *= 1 - smooth(duration - 0.35, duration, i * STEP);
-    else r[r.length - 1] = r[0];
-  }
-  return { result, STEP };
-}
-// Keeps only the samples that a straight line between keys would miss.
-function thin(values, step, tolerance) {
-  const keep = new Set([0, values.length - 1]);
-  (function split(a, b) {
-    let worst = 0, at = -1;
-    for (let i = a + 1; i < b; ++i) { const e = Math.abs(values[i] - lerp(values[a], values[b], (i - a) / (b - a))); if (e > worst) [worst, at] = [e, i]; }
-    if (worst > tolerance) { keep.add(at); split(a, at); split(at, b); }
-  })(0, values.length - 1);
-  return [...keep].sort((a, b) => a - b).map((i) => [i * step, values[i], 'lin']);
-}
-
-
 // Places are given in pixels of the cut canvas; the world has its origin under the skirt.
 const X = (x) => x - 705, Y = (y) => 1335 - y, at = ([x, y]) => [X(x), Y(y)];
 const line = (names, parent, ...points) => chain(names, parent, points.map(at));
@@ -148,25 +91,26 @@ for (const side of ['left', 'right']) { slot(`eye_${side}`, 'head'); slot(`lid_$
 for (const side of ['left', 'right']) { const p = parts[`lid_${side}`], b = boneAt[`lid_${side}`]; commands.push({ op: 'set_attachment', slot: `lid_${side}`, name: `lid_${side}`, x: round(X(p.x + p.width / 2) - b.wx), y: round(Y(p.y + p.height / 2) - b.wy) }); }
 slot('hair_front', 'head'); slot('crown', 'crown');
 
-const SOFT = [['crown', 330, 13, .22, 7], ['hair_left_1', 150, 9, .6, 24], ['hair_left_2', 110, 7, .8, 38], ['hair_right_1', 150, 9, .6, 24], ['hair_right_2', 110, 7, .8, 38],
-  ['skirt_mid', 150, 9, .35, 9], ['skirt_hem', 100, 7, .5, 14], ['skirt_left_1', 140, 9, .4, 9], ['skirt_left_2', 90, 7, .55, 14], ['skirt_right_1', 140, 9, .4, 9], ['skirt_right_2', 90, 7, .55, 14]];
+// Hair, skirt and crown swing by themselves while the animation plays.
+for (const [name, stiffness, damping, inertia, limit] of [
+  ['crown', 420, 16, .15, 6], ['hair_left_1', 170, 9, .3, 24], ['hair_left_2', 130, 7, .35, 36], ['hair_right_1', 170, 9, .3, 24], ['hair_right_2', 130, 7, .35, 36],
+  ['skirt_mid', 170, 10, .3, 8], ['skirt_hem', 120, 8, .35, 13], ['skirt_left_1', 160, 10, .3, 8], ['skirt_left_2', 110, 8, .35, 13], ['skirt_right_1', 160, 10, .3, 8], ['skirt_right_2', 110, 8, .35, 13],
+]) commands.push({ op: 'set_physics', bone: name, stiffness, damping, inertia, limit });
 // Offsets for the points of a grid mesh, from a function of the point's place (-1 to 1).
 const warp = (name, columns, rows, f) => { const out = [], p = slots[name]; for (let j = 0; j <= rows; ++j) for (let i = 0; i <= columns; ++i) out.push(f(2 * i / columns - 1, 2 * j / rows - 1, p.width / 2, p.height / 2).map((v) => round(v, 2))); return out; };
 const bulge = (k) => warp('torso', 12, 12, (x, y) => { const w = Math.max(0, 1 - Math.hypot(x / .95, (y + .25) / .75)) ** 1.4; return [x * 60 * w * k, -26 * w * k]; });
 const smile = (wide, open) => warp('mouth', 8, 6, (x, y, w, h) => { const inside = (1 - x ** 4) * (1 - y ** 4); return [x * w * wide * inside * 1.6, (y < 0 ? 1 : .25) * y * h * open * inside + Math.abs(x) * wide * 14 * inside]; });
-function animation(name, duration, { loop = false, move, blinks = [], belly, mouth, events = [] }) {
+function animation(name, duration, { move, blinks = [], belly, mouth, events = [] }) {
   commands.push({ op: 'create_animation', name, duration });
   const tracks = { ...move }, open = 1, lids = [[0, open], ...blinks.flatMap(([t, hold]) => [[t, open, 'in'], [t + .07, 50, 'lin'], [t + .07 + hold, 50, 'out'], [t + .24 + hold, open, 'hold']]), [duration, open]];
   tracks['lid_left.scaleY'] = lids; tracks['lid_right.scaleY'] = lids;
-  const { result, STEP } = simulate(tracks, duration, loop);
-  for (const [b] of SOFT) tracks[`${b}.rotation`] = thin(result[b], STEP, .25);
   for (const [key, keys] of Object.entries(tracks)) { const [target, channel] = key.split('.'); for (const [time, value, ease = 'io'] of keys) commands.push({ op: 'set_key', animation: name, bone: target, channel, time: round(time, 4), value: round(value), curve: EASE[ease] }); }
   for (const [time, k, ease = 'io'] of belly) commands.push({ op: 'set_deform_key', animation: name, slot: 'torso', attachment: 'torso', time, curve: EASE[ease], offsets: bulge(k) });
   for (const [time, wide, opened, ease = 'io'] of mouth) commands.push({ op: 'set_deform_key', animation: name, slot: 'mouth', attachment: 'mouth', time, curve: EASE[ease], offsets: smile(wide, opened) });
   for (const [time, event] of events) commands.push({ op: 'set_event', animation: name, time, name: event, number: 0, text: '' });
 }
 animation('idle', 4, {
-  loop: true, blinks: [[1.1, .03], [3.0, .03], [3.35, .03]],
+  blinks: [[1.1, .03], [3.0, .03], [3.35, .03]],
   move: {
     'torso.scaleX': [[0, 1], [1, 1.018], [2, 1], [3, 1.018], [4, 1]], 'pelvis.rotation': [[0, 0], [1, 1.2], [3, -1.2], [4, 0]], 'pelvis.x': [[0, 0], [1, 7], [3, -7], [4, 0]],
     'head.rotation': [[0, 0], [1, -2], [1.8, 3], [2.7, 3.2], [3.4, -1.5], [4, 0]], 'jaw.scaleX': [[0, 1], [1, 1.03], [2, 1], [3, 1.03], [4, 1]],

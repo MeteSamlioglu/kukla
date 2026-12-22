@@ -23,7 +23,7 @@ else()
 endif()
 
 # Engine-independent core: no window, no graphics API.
-add_library(kukla_core STATIC core/skeleton.cpp core/document.cpp core/player.cpp core/lint.cpp core/mesh.cpp)
+add_library(kukla_core STATIC core/skeleton.cpp core/document.cpp core/player.cpp core/lint.cpp core/mesh.cpp core/physics.cpp)
 target_include_directories(kukla_core PUBLIC core)
 target_link_libraries(kukla_core PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(kukla_core PRIVATE ${KUKLA_WARNINGS})

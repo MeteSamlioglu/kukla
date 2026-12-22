@@ -104,10 +104,17 @@ std::vector<Player::Event> Player::update(double seconds) {
         if (!layer.entries.empty() && !layer.entries.back().animation && layer.entries.back().weight() >= 1)
             layer.entries.clear();
     }
+    if (!skeleton_->physics.empty()) physics_.update(*skeleton_, animate().bones, step);
     return events;
 }
 
 Pose Player::pose() const {
+    Pose pose = animate();
+    physics_.apply(*skeleton_, pose.bones);
+    return pose;
+}
+
+Pose Player::animate() const {
     using Property = std::pair<int, Channel>;  // Target index and channel.
     std::map<Property, double> values;
     const auto identity = [](Channel c) { return isFactor(c) ? 1.0 : 0.0; };

@@ -36,6 +36,9 @@ Kral Gürbüz (`examples/gurbuz`) henüz tek bir 3D tasarım karesidir, iskeleti
 3. Trace Mesh parçanın dış hattından mesh çıkarır. T aracı nokta ekler, taşır ve siler (Alt ile tıkla).
 4. Bend With Bones ilk ağırlıkları verir. P aracı seçili kemiğin ağırlığını boyar: Add, Remove, Smooth.
    Alt, eklemeyi silmeye çevirir. Cmd ile tıklamak boyanacak kemiği seçer.
+5. Saç, kulak, etek gibi yumuşak kemiklere Properties'ten Add Physics ver. Oynatırken kendiliğinden
+   sallanırlar. Duraklatılmış pozda fizik uygulanmaz. Oyunda karakteri başka yere ışınlayınca
+   `Player::resetPhysics()` çağrılır.
 
 ## Yapı
 

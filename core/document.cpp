@@ -221,6 +221,37 @@ void addIk(Skeleton& s, const Json& json) {
     s.iks.push_back(std::move(ik));
 }
 
+struct PhysicsField {
+    const char* name;
+    double PhysicsConstraint::*member;
+    double low, high;
+};
+constexpr PhysicsField kPhysicsFields[] = {
+    {"stiffness", &PhysicsConstraint::stiffness, 0, 5000}, {"damping", &PhysicsConstraint::damping, 0, 100},
+    {"inertia", &PhysicsConstraint::inertia, 0, 1},        {"gravity", &PhysicsConstraint::gravity, -1000, 1000},
+    {"limit", &PhysicsConstraint::limit, 0, 180},          {"mix", &PhysicsConstraint::mix, 0, 1}};
+
+PhysicsConstraint* findPhysics(Skeleton& s, int bone) {
+    for (PhysicsConstraint& p : s.physics)
+        if (p.bone == bone) return &p;
+    return nullptr;
+}
+
+void setPhysics(Skeleton& s, const Json& json) {
+    PhysicsConstraint next;
+    next.bone = boneOrFail(s, stringAt(json, "bone"));
+    PhysicsConstraint* existing = findPhysics(s, next.bone);
+    if (existing) next = *existing;
+    for (const PhysicsField& f : kPhysicsFields) {
+        if (!json.contains(f.name)) continue;
+        const double value = numberAt(json, f.name);
+        if (value < f.low || value > f.high) fail(std::string("'") + f.name + "' is out of range");
+        next.*(f.member) = value;
+    }
+    if (existing) *existing = next;
+    else s.physics.push_back(next);
+}
+
 struct AttachmentField {
     const char* name;
     double Attachment::*member;
@@ -763,6 +794,8 @@ void deleteBone(Skeleton& s, int index) {
     deleteSlots(s, [&](const Slot& slot) { return remap[slot.bone] < 0; });
     for (Slot& slot : s.slots) slot.bone = remap[slot.bone];
     std::erase_if(s.iks, [&](const IkConstraint& ik) { return remap[ik.bone] < 0 || remap[ik.target] < 0; });
+    std::erase_if(s.physics, [&](const PhysicsConstraint& p) { return remap[p.bone] < 0; });
+    for (PhysicsConstraint& p : s.physics) p.bone = remap[p.bone];
     for (IkConstraint& ik : s.iks) {
         ik.bone = remap[ik.bone];
         ik.target = remap[ik.target];
@@ -834,6 +867,14 @@ void apply(Skeleton& s, const Json& command) {
             checkKeys(command, {"op", "name"});
             s.iks.erase(s.iks.begin() + index);
         }
+    } else if (op == "set_physics") {
+        checkKeys(command, {"op", "bone", "stiffness", "damping", "inertia", "gravity", "limit", "mix"});
+        setPhysics(s, command);
+    } else if (op == "delete_physics") {
+        checkKeys(command, {"op", "bone"});
+        const int bone = boneOrFail(s, stringAt(command, "bone"));
+        if (!findPhysics(s, bone)) fail("bone '" + stringAt(command, "bone") + "' has no physics");
+        std::erase_if(s.physics, [&](const PhysicsConstraint& p) { return p.bone == bone; });
     } else if (op == "create_slot") {
         checkKeys(command, {"op", "name", "bone", "attachment", "blend", "color"});
         addSlot(s, command);
@@ -970,6 +1011,11 @@ Json toJson(const Skeleton& skeleton) {
         if (ik.mix != 1) j["mix"] = ik.mix;
         json["iks"].push_back(std::move(j));
     }
+    for (const PhysicsConstraint& p : skeleton.physics) {
+        Json j{{"bone", skeleton.bones[p.bone].name}};
+        for (const PhysicsField& f : kPhysicsFields) j[f.name] = p.*(f.member);
+        json["physics"].push_back(std::move(j));
+    }
     for (const Slot& slot : skeleton.slots) {
         Json j{{"name", slot.name}, {"bone", skeleton.bones[slot.bone].name}};
         if (!slot.attachment.empty()) j["attachment"] = slot.attachment;
@@ -1002,12 +1048,17 @@ Skeleton fromJson(const Json& json) {
     if (!json.contains("version") || json["version"] != kVersion) fail("unsupported file version");
     if (!json.contains("bones") || !json["bones"].is_array()) fail("'bones' must be an array");
     // Refuse what this version cannot represent: saving would silently drop it.
-    checkKeys(json, {"format", "version", "bones", "iks", "slots", "skins", "animations"});
+    checkKeys(json, {"format", "version", "bones", "iks", "physics", "slots", "skins", "animations"});
     Skeleton s;
     for (const Json& b : json["bones"]) addBone(s, objectOrFail(b, "bone"), {"name", "parent"});
     for (const Json& ik : arrayOrEmpty(json, "iks")) {
         checkKeys(ik, {"name", "bone", "target", "chain", "bendUp", "mix"});
         addIk(s, ik);
+    }
+    for (const Json& p : arrayOrEmpty(json, "physics")) {
+        checkKeys(p, {"bone", "stiffness", "damping", "inertia", "gravity", "limit", "mix"});
+        if (findPhysics(s, boneOrFail(s, stringAt(p, "bone")))) fail("bone '" + stringAt(p, "bone") + "' has physics twice");
+        setPhysics(s, p);
     }
     for (const Json& slot : arrayOrEmpty(json, "slots")) {
         checkKeys(slot, {"name", "bone", "attachment", "blend", "color"});

@@ -280,7 +280,7 @@ void Editor::importLayers(const std::vector<std::filesystem::path>& input) {
     selected_ = bone;
     selectedSlot_.clear();
     showAnimation({});
-    fitFrames_ = 1;
+    fitFrames_ = 3;
 }
 
 void Editor::drop(const std::vector<std::filesystem::path>& paths) {
@@ -672,6 +672,33 @@ void Editor::ikInspector(int bone) {
         selected_ = name;
         tool_ = Tool::Move;
     });
+}
+
+void Editor::physicsInspector(int bone) {
+    const Skeleton& s = doc_.skeleton();
+    const std::string name = s.bones[bone].name;
+    ImGui::SeparatorText("Physics");
+    const auto found = std::find_if(s.physics.begin(), s.physics.end(), [&](const PhysicsConstraint& p) { return p.bone == bone; });
+    if (found == s.physics.end()) {
+        if (ImGui::Button("Add Physics")) execute({{"op", "set_physics"}, {"bone", name}});
+        ImGui::SetItemTooltip("The bone swings by itself while the animation plays: for hair, ears, tails and cloth.");
+        return;
+    }
+    const PhysicsConstraint p = *found;
+    const auto slider = [&](const char* label, const char* key, double value, float low, float high, const char* tip) {
+        float v = static_cast<float>(value);
+        if (ImGui::SliderFloat(label, &v, low, high, high > 10 ? "%.0f" : "%.2f", ImGuiSliderFlags_AlwaysClamp))
+            execute({{"op", "set_physics"}, {"bone", name}, {key, round2(v)}}, std::string("physics.") + key + name);
+        if (ImGui::IsItemDeactivated()) doc_.endMerge();
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    slider("Stiffness", "stiffness", p.stiffness, 0, 600, "How hard the bone is pulled back to its animated place.");
+    slider("Damping", "damping", p.damping, 0, 30, "How quickly the swinging dies down.");
+    slider("Inertia", "inertia", p.inertia, 0, 1, "How much the movement of the character throws the bone.");
+    slider("Gravity", "gravity", p.gravity, -100, 100, "Pulls the tip down.");
+    slider("Limit", "limit", p.limit, 0, 180, "Largest turn away from the animated place, in degrees.");
+    slider("Mix##physics", "mix", p.mix, 0, 1, "0 switches the physics off.");
+    if (ImGui::Button("Remove Physics")) execute({{"op", "delete_physics"}, {"bone", name}});
 }
 
 void Editor::meshInspector(const Slot& slot, const Attachment& a, const std::string& skin) {
@@ -1151,6 +1178,7 @@ void Editor::inspectorPanel() {
                         selected_ + ".length");
             if (ImGui::IsItemDeactivated()) doc_.endMerge();
             ikInspector(index);
+            physicsInspector(index);
             ImGui::PopItemWidth();
         }
     }
@@ -1280,6 +1308,14 @@ void Editor::advanceTime() {
         }
     }
     time_ = std::min(snapTime(time_), a->duration);
+    if (playing_) physics_.update(doc_.skeleton(), doc_.skeleton().pose(a, time_).bones, ImGui::GetIO().DeltaTime);
+    else physics_.reset();
+}
+
+Pose Editor::currentPose() const {
+    Pose pose = doc_.skeleton().pose(animation(), time_);
+    if (playing_) physics_.apply(doc_.skeleton(), pose.bones);
+    return pose;
 }
 
 ImVec2 Editor::timelineToScreen(double time) const {

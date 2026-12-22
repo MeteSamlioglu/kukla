@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "physics.h"
 #include "skeleton.h"
 
 namespace kukla {
@@ -40,6 +41,8 @@ public:
     // Advances time and returns what happened, in order.
     std::vector<Event> update(double seconds);
     Pose pose() const;
+    // Bones with physics stop swinging, for example after the character was put somewhere else.
+    void resetPhysics() { physics_.reset(); }
 
 private:
     struct Entry {
@@ -62,7 +65,10 @@ private:
     Entry entry(const std::string& animation, bool loop, double fade) const;
     static void start(Layer& layer, Entry entry);
 
+    Pose animate() const;  // Without physics.
+
     const Skeleton* skeleton_;
+    Physics physics_;
     std::map<int, Layer> layers_;
     double timeScale_ = 1;
 };
