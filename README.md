@@ -39,6 +39,9 @@ Kral Gürbüz (`examples/gurbuz`) henüz tek bir 3D tasarım karesidir, iskeleti
 5. Saç, kulak, etek gibi yumuşak kemiklere Properties'ten Add Physics ver. Oynatırken kendiliğinden
    sallanırlar. Duraklatılmış pozda fizik uygulanmaz. Oyunda karakteri başka yere ışınlayınca
    `Player::resetPhysics()` çağrılır.
+6. Zaman çizelgesinde kutu çizerek ya da Shift ile birden çok kare seç, birlikte sürükle. Cmd+C ve
+   Cmd+V kopyalar, Cmd+Shift+V karşı tarafa aynalı yapıştırır. Tek kemiğin kareleri, önce başka bir
+   kemik seçilirse ona yapışır. Mirror to Other Side bir kolu resmi ve mesh'iyle karşıya kopyalar.
 
 ## Yapı
 

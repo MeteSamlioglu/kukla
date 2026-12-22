@@ -2,6 +2,7 @@
 
 #include "layers.h"
 #include "mesh.h"
+#include "mirror.h"
 
 #include <SDL3/SDL.h>
 #include <imgui_internal.h>
@@ -75,12 +76,109 @@ void Editor::editBone(const std::vector<std::pair<Channel, double>>& values,
     attempt([&] { doc_.executeAll(commands, mergeKey + "@" + std::to_string(time_)); });
 }
 
-Json Editor::keyCommand(const char* op) const {
+Json Editor::keyCommand(const char* op, const KeyRef& key) const {
     return {{"op", op},
             {"animation", animation_},
-            {isSlotChannel(key_->channel) ? "slot" : "bone", key_->target},
-            {"channel", channelName(key_->channel)},
-            {"time", key_->time}};
+            {isSlotChannel(key.channel) ? "slot" : "bone", key.target},
+            {"channel", channelName(key.channel)},
+            {"time", key.time}};
+}
+
+const Key* Editor::findKey(const KeyRef& key) const {
+    const Animation* a = animation();
+    const Track* track = a ? a->find(targetIndex(key.target, key.channel), key.channel) : nullptr;
+    if (track)
+        for (const Key& k : track->keys)
+            if (k.time == key.time) return &k;
+    return nullptr;
+}
+
+void Editor::selectAllKeys() {
+    clearKeys();
+    const Animation* a = animation();
+    if (!a) return;
+    for (const Track& t : a->tracks)
+        for (const Key& k : t.keys)
+            keys_.push_back({isSlotChannel(t.channel) ? doc_.skeleton().slots[t.target].name : doc_.skeleton().bones[t.target].name, t.channel, k.time});
+    if (!keys_.empty()) key_ = keys_.front();
+}
+
+void Editor::copyKeys() {
+    if (keys_.empty()) return;
+    copied_.clear();
+    double first = 1e30;
+    for (const KeyRef& k : keys_) first = std::min(first, k.time);
+    for (const KeyRef& k : keys_)
+        if (const Key* key = findKey(k)) copied_.push_back({{k.target, k.channel, key->time - first}, key->value, key->curve});
+}
+
+void Editor::pasteKeys(bool mirrored) {
+    if (copied_.empty() || !animation()) return;
+    const Skeleton& s = doc_.skeleton();
+    playing_ = false;
+    // Keys that all belong to one bone or slot can be given to another one by selecting it first.
+    const bool single = std::all_of(copied_.begin(), copied_.end(), [&](const CopiedKey& k) {
+        return k.from.target == copied_[0].from.target && isSlotChannel(k.from.channel) == isSlotChannel(copied_[0].from.channel);
+    });
+    Json commands = Json::array();
+    std::vector<KeyRef> pasted;
+    for (const CopiedKey& k : copied_) {
+        const bool ofSlot = isSlotChannel(k.from.channel);
+        std::string target = mirrored ? mirrorName(k.from.target) : k.from.target;
+        if (single && !mirrored && !(ofSlot ? selectedSlot_ : selected_).empty()) target = ofSlot ? selectedSlot_ : selected_;
+        if (targetIndex(target, k.from.channel) < 0) {
+            if (mirrored) target = k.from.target;
+            if (targetIndex(target, k.from.channel) < 0) continue;  // Deleted since.
+        }
+        double value = k.value;
+        if (const int from = s.find(k.from.target); mirrored && !ofSlot && from >= 0) value *= mirrorSign(s, from, s.find(target), k.from.channel);
+        const KeyRef to{target, k.from.channel, snapTime(time_ + k.from.time)};
+        Json set = keyCommand("set_key", to);
+        set["value"] = value;
+        set["curve"] = k.curve.type == Curve::Type::Linear    ? Json("linear")
+                       : k.curve.type == Curve::Type::Stepped ? Json("stepped")
+                                                              : Json{k.curve.x1, k.curve.y1, k.curve.x2, k.curve.y2};
+        commands.push_back(std::move(set));
+        pasted.push_back(to);
+    }
+    if (pasted.empty()) return;
+    attempt([&] {
+        doc_.executeAll(commands);
+        keys_ = pasted;
+        key_ = pasted.front();
+    });
+}
+
+void Editor::moveKeys(double by) {
+    double first = 1e30;
+    for (const KeyRef& k : keyStart_) first = std::min(first, k.time);
+    by = std::max(by, -first);
+    // Out of the way in the right order: with a move to the right the last key goes first.
+    std::vector<size_t> order(keys_.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    const double step = snapTime(keyStart_[0].time + by) - keys_[0].time;
+    if (step == 0) return;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return step > 0 ? keys_[a].time > keys_[b].time : keys_[a].time < keys_[b].time; });
+    Json commands = Json::array();
+    std::vector<KeyRef> moved = keys_;
+    for (const size_t i : order) {
+        moved[i].time = snapTime(keyStart_[i].time + by);
+        Json move = keyCommand("move_key", keys_[i]);
+        move["to"] = moved[i].time;
+        commands.push_back(std::move(move));
+    }
+    try {
+        doc_.executeAll(commands, "timeline.move");
+    } catch (const std::exception&) {
+        return;  // Another key is in the way: wait until the mouse is past it.
+    }
+    for (size_t i = 0; i < keys_.size(); ++i)
+        if (key_ && *key_ == keys_[i]) {
+            key_ = moved[i];
+            time_ = moved[i].time;
+            break;
+        }
+    keys_ = std::move(moved);
 }
 
 int Editor::targetIndex(const std::string& name, Channel channel) const {
@@ -333,11 +431,18 @@ void Editor::shortcuts() {
     if (chord(ImGuiMod_Ctrl | ImGuiKey_S)) save();
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) showDialog(Dialog::Save);
     if (chord(ImGuiMod_Ctrl | ImGuiKey_O)) confirmDiscard([this] { showDialog(Dialog::Open); });
-    if (dragging_) return;
+    if (dragging_ || keyDragging_) return;
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_A)) selectAllKeys();
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_C)) copyKeys();
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_V)) pasteKeys(false);
+    if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V)) pasteKeys(true);
     if (chord(ImGuiKey_Delete) || chord(ImGuiKey_Backspace)) {
         if (key_) {
-            execute(keyCommand("delete_key"));
-            key_.reset();
+            Json commands = Json::array();
+            for (const KeyRef& k : keys_)
+                if (findKey(k)) commands.push_back(keyCommand("delete_key", k));
+            attempt([&] { doc_.executeAll(commands); });
+            clearKeys();
         } else if (const int slot = doc_.skeleton().findSlot(selectedSlot_); tool_ == Tool::Mesh && slot >= 0 && meshPoint_ >= 0) {
             if (const Attachment* a = shownAttachment(currentPose(), slot)) {
                 const Skin* skin = doc_.skeleton().findSkin(skin_);
@@ -482,7 +587,7 @@ void Editor::treeNode(int index) {
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         selected_ = bone.name;
         selectedSlot_.clear();
-        key_.reset();
+        clearKeys();
     }
     if (open) {
         for (int i = index + 1; i < static_cast<int>(bones.size()); ++i)
@@ -527,7 +632,7 @@ void Editor::slotsPanel() {
             if (ImGui::Selectable(slot.name.c_str(), slot.name == selectedSlot_)) {
                 selectedSlot_ = slot.name;
                 selected_ = s.bones[slot.bone].name;
-                key_.reset();
+                clearKeys();
             }
             ImGui::PopID();
         }
@@ -863,7 +968,7 @@ void Editor::handleMesh(const Pose& pose, const std::vector<Affine>& world, bool
     const bool started = viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (started) {
         playing_ = false;
-        key_.reset();
+        clearKeys();
         meshPoint_ = -1;
         if (animation()) return showAnimation({});  // The next click edits.
     }
@@ -989,7 +1094,7 @@ void Editor::handleWeights(const Pose& pose, const std::vector<Affine>& world, b
     const bool started = viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (started) {
         playing_ = false;
-        key_.reset();
+        clearKeys();
         // Ctrl-click takes over the bone under the mouse, a click beside the mesh another picture.
         if (io.KeyCtrl) {
             if (const int hit = boneAt(io.MousePos, pose.bones, world); hit >= 0) paintBone_ = s.bones[hit].name;
@@ -1075,7 +1180,7 @@ void Editor::handleDeform(const Pose& pose, const std::vector<Affine>& world, bo
 
     if (viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         playing_ = false;
-        key_.reset();
+        clearKeys();
         std::vector<Vec2> points;
         double nearest = 1e30;
         if (a && a->hasMesh()) {
@@ -1177,6 +1282,11 @@ void Editor::inspectorPanel() {
                 execute({{"op", "set_bone"}, {"name", selected_}, {"length", std::max(length, 0.0)}},
                         selected_ + ".length");
             if (ImGui::IsItemDeactivated()) doc_.endMerge();
+            if (ImGui::Button("Mirror to Other Side")) {
+                const std::string name = bone.name;
+                execute({{"op", "mirror_bone"}, {"name", name}});
+            }
+            ImGui::SetItemTooltip("Copies this bone and all below it, with pictures, meshes and physics.\nNames with left and right, or l and r, are swapped.");
             ikInspector(index);
             physicsInspector(index);
             ImGui::PopItemWidth();
@@ -1287,7 +1397,7 @@ void Editor::showAnimation(const std::string& name, double time) {
     const Animation* a = animation();
     time_ = a ? std::clamp(snapTime(time), 0.0, a->duration) : 0;
     playing_ = false;
-    key_.reset();
+    clearKeys();
 }
 
 void Editor::advanceTime() {
@@ -1447,8 +1557,8 @@ void Editor::dopesheet(const Animation& a) {
         list->PopClipRect();
         for (size_t i = 0; i < track.keys.size(); ++i) {
             const double time = track.keys[i].time;
-            const bool selected = key_ && key_->target == target && key_->channel == track.channel &&
-                                  key_->time == time;
+            const KeyRef ref{target, track.channel, time};
+            const bool selected = std::find(keys_.begin(), keys_.end(), ref) != keys_.end();
             const float x = timelineToScreen(time).x;
             ImGui::PushID(static_cast<int>(i));
             ImGui::SetCursorScreenPos({x - 6, y + 4});
@@ -1456,7 +1566,15 @@ void Editor::dopesheet(const Animation& a) {
             if (ImGui::IsItemActivated()) {
                 playing_ = false;
                 selectTarget();
-                key_ = KeyRef{target, track.channel, time};
+                // Shift adds and removes; a click on a selected key keeps the others, to drag them.
+                if (ImGui::GetIO().KeyShift && selected) {
+                    std::erase(keys_, ref);
+                    key_ = keys_.empty() ? std::nullopt : std::optional(keys_.back());
+                } else {
+                    if (!selected && !ImGui::GetIO().KeyShift) keys_.clear();
+                    if (!selected) keys_.push_back(ref);
+                    key_ = ref;
+                }
                 time_ = time;
             }
             ImGui::PopID();
@@ -1503,24 +1621,40 @@ void Editor::dopesheet(const Animation& a) {
     }
 
     // Dragging is tracked here, not per item, because a key's item id changes as keys reorder.
-    if (key_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
-        const ImVec2 at = timelineToScreen(key_->time);
-        keyDragging_ = mouse.y > origin.y + rowHeight && std::abs(mouse.x - at.x) <= 6;
+    const bool overRows = mouse.x > rulerX_ - padding && mouse.y > origin.y + rowHeight;
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && overRows) {
+        const bool onKey = ImGui::IsAnyItemActive() || (key_ && std::abs(mouse.x - timelineToScreen(key_->time).x) <= 6 && ImGui::IsAnyItemHovered());
+        if (onKey && key_ && std::abs(mouse.x - timelineToScreen(key_->time).x) <= 6) {
+            keyDragging_ = true;
+            keyStart_ = keys_;
+            keyGrab_ = key_->time;
+        } else if (!onKey) {
+            box_ = mouse;
+            if (!ImGui::GetIO().KeyShift) clearKeys();
+        }
     }
     if (keyDragging_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         keyDragging_ = false;
         doc_.endMerge();
     }
-    if (keyDragging_ && key_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        const double to = toTime(mouse.x);
-        const Track* track = a.find(targetIndex(key_->target, key_->channel), key_->channel);
-        const bool taken = !track || std::any_of(track->keys.begin(), track->keys.end(),
-                                                 [&](const Key& k) { return k.time == snapTime(to); });
-        if (!taken) {
-            Json command = keyCommand("move_key");
-            command["to"] = to;
-            execute(command, "timeline.move");
-            key_->time = time_ = snapTime(to);
+    if (keyDragging_ && key_ && keyStart_.size() == keys_.size() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) moveKeys(toTime(mouse.x) - keyGrab_);
+    if (box_) {
+        const ImVec2 low{std::min(box_->x, mouse.x), std::min(box_->y, mouse.y)}, high{std::max(box_->x, mouse.x), std::max(box_->y, mouse.y)};
+        list->AddRectFilled(low, high, IM_COL32(255, 190, 70, 30));
+        list->AddRect(low, high, IM_COL32(255, 190, 70, 160));
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            for (size_t row = 0; row < a.tracks.size(); ++row) {
+                const float y = origin.y + rowHeight * (static_cast<float>(row) + 1.5f);
+                if (y < low.y || y > high.y) continue;
+                const Track& t = a.tracks[row];
+                for (const Key& k : t.keys) {
+                    const float x = timelineToScreen(k.time).x;
+                    const KeyRef ref{isSlotChannel(t.channel) ? doc_.skeleton().slots[t.target].name : doc_.skeleton().bones[t.target].name, t.channel, k.time};
+                    if (x >= low.x && x <= high.x && std::find(keys_.begin(), keys_.end(), ref) == keys_.end()) keys_.push_back(ref);
+                }
+            }
+            if (!keys_.empty()) key_ = keys_.back();
+            box_.reset();
         }
     }
 
@@ -1532,16 +1666,24 @@ void Editor::dopesheet(const Animation& a) {
 
 void Editor::keyEditor(const Animation& a) {
     if (!key_) {
-        ImGui::TextDisabled("Select a key to edit it.");
+        ImGui::TextDisabled("Select a key to edit it.\nDrag a box to select several.");
+        ImGui::BeginDisabled(copied_.empty());
+        if (ImGui::Button("Paste")) pasteKeys(false);
+        ImGui::SameLine();
+        if (ImGui::Button("Paste Mirrored")) pasteKeys(true);
+        ImGui::EndDisabled();
         return;
     }
+    // Keys that undo or another edit removed are no longer selected.
+    if (!keyDragging_) std::erase_if(keys_, [&](const KeyRef& k) { return !findKey(k); });
+    if (keys_.size() > 1) ImGui::TextDisabled("%d keys selected", static_cast<int>(keys_.size()));
     const Track* track = a.find(targetIndex(key_->target, key_->channel), key_->channel);
     const Key* found = nullptr;
     if (track)
         for (const Key& k : track->keys)
             if (k.time == key_->time) found = &k;
     if (!found) {  // Removed by undo or by another edit.
-        if (!keyDragging_) key_.reset();
+        if (!keyDragging_) keys_.empty() ? key_.reset() : void(key_ = keys_.back());
         return;
     }
     Key key = *found;
@@ -1870,7 +2012,7 @@ void Editor::handleTool(const std::vector<Bone>& bones, const std::vector<Affine
 
     if (viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         playing_ = false;
-        key_.reset();
+        clearKeys();
         selectedSlot_.clear();
         if (tool_ == Tool::Create) {
             showAnimation({});  // Bones are created in the setup pose.

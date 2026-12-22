@@ -1,6 +1,7 @@
 #include "check.h"
 #include "document.h"
 #include "mesh.h"
+#include "mirror.h"
 
 using namespace kukla;
 
@@ -388,6 +389,44 @@ static void meshEditing() {
     CHECK(now().points.size() == 4 && doc.skeleton().animations[0].deforms[0].keys[0].offsets.size() == 4);
 }
 
+static void mirroring() {
+    CHECK(mirrorName("arm_left_2") == "arm_right_2" && mirrorName("R_hand") == "L_hand" && mirrorName("sol kol") == "sag kol");
+    CHECK(mirrorName("ball") == "ball" && mirrorName("leftover") == "leftover");
+    Document doc;
+    doc.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"root","x":10},
+        {"op":"create_bone","name":"torso","parent":"root","y":50,"rotation":80,"length":100},
+        {"op":"create_bone","name":"arm_left","parent":"torso","x":90,"y":30,"rotation":70,"length":40},
+        {"op":"create_bone","name":"hand_left","parent":"arm_left","x":40,"y":3,"rotation":-20,"length":20},
+        {"op":"set_physics","bone":"hand_left"},
+        {"op":"create_slot","name":"arm_left","bone":"arm_left","attachment":"arm"},
+        {"op":"set_attachment","slot":"arm_left","name":"arm","image":"a.png","width":60,"height":20,"x":25,"y":4,"rotation":15},
+        {"op":"grid_mesh","slot":"arm_left","name":"arm","columns":3,"rows":1},
+        {"op":"auto_weights","slot":"arm_left","name":"arm","bones":["arm_left","hand_left"]},
+        {"op":"mirror_bone","name":"arm_left"}])"));
+    const Skeleton& s = doc.skeleton();
+    CHECK(s.bones.size() == 6 && s.physics.size() == 2 && s.slots.size() == 2);
+    const auto world = s.worldTransforms();
+    const int arm = s.find("arm_right"), hand = s.find("hand_right");
+    CHECK(std::abs(world[hand].x - (20 - world[3].x)) < 0.01 && std::abs(world[hand].y - world[3].y) < 0.01);
+    // Every mesh point mirrors its twin, also after both arms moved.
+    Pose pose = s.pose(nullptr, 0);
+    const auto points = [&](int slot) { return s.worldPoints(slot, *s.attachment(slot, "arm", ""), pose, worldTransforms(pose.bones)); };
+    for (int round = 0; round < 2; ++round) {
+        const auto a = points(0), b = points(1);
+        CHECK(a.size() == b.size());
+        for (size_t i = 0; i < a.size(); ++i) CHECK(std::abs(a[i].x + b[i].x - 20) < 0.02 && std::abs(a[i].y - b[i].y) < 0.02);
+        for (const auto& [left, right] : {std::pair{2, arm}, std::pair{3, hand}}) {
+            pose.bones[left].rotation += 33;
+            pose.bones[right].rotation += 33 * mirrorSign(s, left, right, Channel::Rotation);
+        }
+        pose.bones[3].y += 5;
+        pose.bones[hand].y += 5 * mirrorSign(s, 3, hand, Channel::Y);
+    }
+    CHECK(mirrorSign(s, 3, hand, Channel::X) == 1 && mirrorSign(s, 3, hand, Channel::Y) == -1 && mirrorSign(s, 0, 0, Channel::X) == -1);
+    CHECK_THROWS(doc.execute(Json::parse(R"({"op":"mirror_bone","name":"arm_left"})")));
+}
+
 int main() {
     transforms();
     commands();
@@ -415,6 +454,7 @@ int main() {
     }
 
     meshEditing();
+    mirroring();
 
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;

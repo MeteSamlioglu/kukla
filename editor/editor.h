@@ -49,6 +49,12 @@ public:
     void setBrush(Brush brush, float strength) { brush_ = brush, strength_ = strength; }
     void setPaintBone(const std::string& bone) { paintBone_ = bone; }
     void setTool(Tool tool) { tool_ = tool; }
+    // Works on the selected keys. Pasting starts at the shown time; keys of a single bone go to the
+    // selected bone, and mirrored ones to the other side.
+    size_t selectedKeys() const { return keys_.size(); }
+    void selectAllKeys();
+    void copyKeys();
+    void pasteKeys(bool mirrored);
     // Shows an animation at a time; an empty name shows the setup pose.
     void showAnimation(const std::string& name, double time = 0);
     double time() const { return time_; }
@@ -86,7 +92,22 @@ private:
     void dockspace();
     const Animation* animation() const { return doc_.skeleton().findAnimation(animation_); }
     Pose currentPose() const;
-    Json keyCommand(const char* op) const;  // Addresses the selected key.
+    struct KeyRef {
+        std::string target;  // Bone or slot name, depending on the channel.
+        Channel channel = Channel::Rotation;
+        double time = 0;
+        bool operator==(const KeyRef&) const = default;
+    };
+    struct CopiedKey {
+        KeyRef from;  // Time counts from the first copied key.
+        double value = 0;
+        Curve curve;
+    };
+    Json keyCommand(const char* op) const { return keyCommand(op, *key_); }
+    Json keyCommand(const char* op, const KeyRef& key) const;
+    const Key* findKey(const KeyRef& key) const;
+    void clearKeys() { key_.reset(), keys_.clear(); }
+    void moveKeys(double by);  // From where they were when the drag began.
     int targetIndex(const std::string& name, Channel channel) const;
     void watchFile();
     void addImage(const std::filesystem::path& path);
@@ -159,11 +180,6 @@ private:
     Physics physics_;  // Runs while playing; a paused pose is the plain animation.
     float rulerX_ = 0, rulerY_ = 0, rulerWidth_ = 1;
     double rulerDuration_ = 1;
-    struct KeyRef {
-        std::string target;  // Bone or slot name, depending on the channel.
-        Channel channel = Channel::Rotation;
-        double time = 0;
-    };
     int meshColumns_ = 3, meshRows_ = 3;
     float meshSpacing_ = 0;  // 0 until chosen: then it follows the size of the image.
     int meshPoint_ = -1;     // Mesh tool: the point last clicked.
@@ -177,7 +193,12 @@ private:
     float strength_ = 0.5f;
     std::vector<std::vector<Influence>> weightStart_;
     std::vector<double> weightPull_;
-    std::optional<KeyRef> key_;
+    std::optional<KeyRef> key_;     // The key last clicked: shown in the key editor.
+    std::vector<KeyRef> keys_;      // All selected keys, key_ among them.
+    std::vector<KeyRef> keyStart_;  // Where the selected keys were when a drag began.
+    double keyGrab_ = 0;
+    std::vector<CopiedKey> copied_;
+    std::optional<ImVec2> box_;     // Corner where a selection box was started.
     bool keyDragging_ = false;
     std::string animationName_;
 

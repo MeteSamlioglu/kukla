@@ -1,9 +1,11 @@
 #include "document.h"
 
 #include "mesh.h"
+#include "mirror.h"
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <fstream>
 #include <functional>
 #include <stdexcept>
@@ -813,13 +815,90 @@ void deleteBone(Skeleton& s, int index) {
             }
 }
 
-void apply(Skeleton& s, const Json& command) {
+void applyCommand(Skeleton& s, const Json& command);
+
+// Copies a bone with everything on and below it to the other side.
+void mirrorBone(Skeleton& s, const Json& command) {
+    checkKeys(command, {"op", "name"});
+    const int top = boneOrFail(s, stringAt(command, "name"));
+    const Skeleton before = s;
+    std::vector<bool> copied(before.bones.size());
+    std::map<std::string, std::string> names;
+    copied[top] = true;
+    for (size_t i = 0; i < before.bones.size(); ++i) {
+        if (before.bones[i].parent >= 0 && copied[before.bones[i].parent]) copied[i] = true;
+        if (!copied[i]) continue;
+        std::string name = mirrorName(before.bones[i].name);
+        if (name == before.bones[i].name) name += "_mirror";
+        if (before.find(name) >= 0) fail("there is already a bone named '" + name + "'");
+        names[before.bones[i].name] = name;
+    }
+    for (size_t i = 0; i < before.bones.size(); ++i) {
+        if (!copied[i]) continue;
+        Bone bone = before.bones[i];
+        const std::string name = names[bone.name];
+        std::string parent = bone.parent >= 0 ? before.bones[bone.parent].name : "";
+        if (static_cast<int>(i) == top) {
+            // A hand goes to the other arm if there is one, an arm stays on the body.
+            if (!parent.empty() && before.find(mirrorName(parent)) >= 0) parent = mirrorName(parent);
+            bone = mirroredTop(before, top, parent.empty() ? -1 : before.find(parent));
+        } else {
+            bone.y = -bone.y, bone.rotation = -bone.rotation, bone.shearX = -bone.shearX, bone.shearY = -bone.shearY;
+            parent = names[parent];
+        }
+        Json create{{"op", "create_bone"}, {"name", name}};
+        if (!parent.empty()) create["parent"] = parent;
+        for (const Field& f : kFields) create[f.name] = std::round(bone.*(f.member) * 10000) / 10000;
+        applyCommand(s, create);
+        for (const PhysicsConstraint& p : before.physics) {
+            if (p.bone != static_cast<int>(i)) continue;
+            Json physics{{"op", "set_physics"}, {"bone", name}};
+            for (const PhysicsField& f : kPhysicsFields) physics[f.name] = p.*(f.member);
+            applyCommand(s, physics);
+        }
+    }
+    for (size_t i = 0; i < before.slots.size(); ++i) {
+        const Slot& slot = before.slots[i];
+        if (!copied[slot.bone]) continue;
+        std::string name = mirrorName(slot.name);
+        if (name == slot.name) name += "_mirror";
+        const std::string base = name;
+        for (int n = 2; s.findSlot(name) >= 0; ++n) name = base + std::to_string(n);
+        Json create{{"op", "create_slot"}, {"name", name}, {"bone", names[before.bones[slot.bone].name]}, {"blend", blendName(slot.blend)}, {"color", slot.color}};
+        if (!slot.attachment.empty()) create["attachment"] = slot.attachment;
+        applyCommand(s, create);
+        for (const Skin& skin : before.skins)
+            for (const Skin::Entry& e : skin.entries) {
+                if (e.slot != static_cast<int>(i)) continue;
+                const Attachment& a = e.attachment;
+                applyCommand(s, {{"op", "set_attachment"}, {"slot", name}, {"skin", skin.name}, {"name", a.name}, {"image", a.image}, {"width", a.width},
+                          {"height", a.height}, {"x", a.x}, {"y", -a.y}, {"rotation", -a.rotation}, {"scaleX", a.scaleX}, {"scaleY", -a.scaleY}});
+                if (!a.hasMesh()) continue;
+                Json mesh = toJson(before, a.mesh);
+                if (mesh.contains("weights"))
+                    for (Json& point : mesh["weights"]) {
+                        Json other = Json::object();
+                        for (const auto& [bone, weight] : point.items()) other[names.contains(bone) ? names[bone] : bone] = weight;
+                        point = std::move(other);
+                    }
+                mesh["op"] = "set_mesh";
+                mesh["slot"] = name;
+                mesh["skin"] = skin.name;
+                mesh["name"] = a.name;
+                applyCommand(s, mesh);
+            }
+    }
+}
+
+void applyCommand(Skeleton& s, const Json& command) {
     objectOrFail(command, "command");
     const std::string op = stringAt(command, "op");
     if (op == "create_bone") {
         addBone(s, command, {"op", "name", "parent"});
     } else if (op == "set_bone") {
         readFields(command, s.bones[boneOrFail(s, stringAt(command, "name"))], {"op", "name"});
+    } else if (op == "mirror_bone") {
+        mirrorBone(s, command);
     } else if (op == "rename_bone") {
         const int index = boneOrFail(s, stringAt(command, "name"));
         checkKeys(command, {"op", "name", "to"});
@@ -1101,7 +1180,7 @@ void Document::commit(Skeleton next, const std::string& mergeKey) {
 
 void Document::execute(const Json& command, const std::string& mergeKey) {
     Skeleton next = skeleton_;
-    apply(next, command);
+    applyCommand(next, command);
     commit(std::move(next), mergeKey);
 }
 
@@ -1110,7 +1189,7 @@ void Document::executeAll(const Json& commands, const std::string& mergeKey) {
     Skeleton next = skeleton_;
     for (size_t i = 0; i < commands.size(); ++i) {
         try {
-            apply(next, commands[i]);
+            applyCommand(next, commands[i]);
         } catch (const std::exception& e) {
             fail("command " + std::to_string(i) + ": " + e.what());
         }

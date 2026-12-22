@@ -290,6 +290,49 @@ int main(int argc, char** argv) {
         std::filesystem::remove_all(folder);
     }
 
+    // Several keys at once: a box selects them, they move together, and copies can be mirrored.
+    {
+        Document pair;
+        pair.executeAll(Json::parse(R"([
+            {"op":"create_bone","name":"body","length":50,"rotation":90},
+            {"op":"create_bone","name":"arm_left","parent":"body","y":20,"length":50},
+            {"op":"create_bone","name":"arm_right","parent":"body","y":-20,"length":50},
+            {"op":"create_animation","name":"wave","duration":2},
+            {"op":"set_key","animation":"wave","bone":"arm_left","channel":"rotation","time":0.2,"value":10},
+            {"op":"set_key","animation":"wave","bone":"arm_left","channel":"rotation","time":0.4,"value":30},
+            {"op":"set_key","animation":"wave","bone":"arm_left","channel":"y","time":0.4,"value":5},
+            {"op":"set_key","animation":"wave","bone":"arm_left","channel":"rotation","time":1.8,"value":0}])"));
+        pair.save(path);
+        editor.open(path);
+        editor.showAnimation("wave", 0);
+        for (int i = 0; i < 4; ++i) step();
+        const auto at = [&](int row, double time) { ImVec2 p = editor.timelineToScreen(time); return ImVec2{p.x, p.y + 20.0f * static_cast<float>(row)}; };
+        const auto& tracks = [&]() -> const std::vector<Track>& { return editor.document().skeleton().animations[0].tracks; };
+        dragScreen({at(1, 0.05).x, at(1, 0).y - 8}, {at(2, 0.6).x, at(2, 0).y + 8});
+        CHECK(editor.selectedKeys() == 3);
+        const size_t undos = editor.document().undoCount();
+        dragScreen(at(1, 0.4), at(1, 0.7));
+        CHECK(near(tracks()[0].keys[0].time * 100, 50) && near(tracks()[0].keys[1].time * 100, 70) && near(tracks()[1].keys[0].time * 100, 70));
+        CHECK(tracks()[0].keys[2].time == 1.8 && editor.document().undoCount() == undos + 1);
+        key(ImGuiKey_C, true);
+        editor.showAnimation("wave", 1);
+        editor.pasteKeys(true);
+        step();
+        CHECK(tracks().size() == 4 && tracks()[2].target == 2 && editor.selectedKeys() == 3);
+        CHECK(tracks()[2].keys.size() == 2 && tracks()[2].keys[0].time == 1 && tracks()[2].keys[1].value == -30);
+        CHECK(tracks()[3].keys[0].value == -5);
+        key(ImGuiKey_Delete);
+        CHECK(tracks().size() == 2 && editor.document().skeleton().bones.size() == 3);
+        // Onto another bone, as it is.
+        dragScreen({at(1, 0.4).x, at(1, 0).y - 8}, {at(1, 0.9).x, at(1, 0).y + 8});
+        editor.copyKeys();
+        editor.select("body");
+        editor.pasteKeys(false);
+        CHECK(tracks().size() == 3 && tracks()[2].target == 0 && tracks()[2].keys[1].value == 30);
+        key(ImGuiKey_A, true);
+        CHECK(editor.selectedKeys() == 6);
+    }
+
     // Another program edits the open file: the editor follows, and undo brings it back.
     withAnimation.save(path);
     editor.open(path);

@@ -24,6 +24,7 @@ Skeleton fromJson(const Json& json);
 //   {"op":"create_bone","name":"arm","parent":"body","length":80,"rotation":30}
 //   {"op":"set_bone","name":"arm","rotation":45}
 //   {"op":"rename_bone","name":"arm","to":"arm_left"}
+//   {"op":"mirror_bone","name":"arm_left"}       (copies it and all below to the other side, with pictures)
 //   {"op":"delete_bone","name":"arm"}            (also deletes its descendants)
 //
 //   {"op":"create_animation","name":"idle","duration":2}
