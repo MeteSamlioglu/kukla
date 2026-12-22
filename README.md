@@ -27,6 +27,16 @@ yeniden çalıştırılırsa dosyada editörle yapılan değişikliklerin üzeri
 Kral Gürbüz (`examples/gurbuz`) henüz tek bir 3D tasarım karesidir, iskeleti yoktur. Modeli
 `source/scene.glsl` içindedir, `source/render.mjs` Chrome ile PNG'ye çevirir.
 
+## Resimden karaktere
+
+1. Yeni dosyayı kaydet, sonra PSD'yi pencereye bırak ya da Slots panelinden Import Layers'ı seç. Tuvalin
+   tamamıyla dışa aktarılmış PNG'ler de olur. Her parça çizildiği yere gelir. Katman maskeleri,
+   efektler ve karışım modları okunmaz.
+2. B ile kemikleri çiz, her parçayı Properties'ten kemiğine bağla.
+3. Trace Mesh parçanın dış hattından mesh çıkarır. T aracı nokta ekler, taşır ve siler (Alt ile tıkla).
+4. Bend With Bones ilk ağırlıkları verir. P aracı seçili kemiğin ağırlığını boyar: Add, Remove, Smooth.
+   Alt, eklemeyi silmeye çevirir. Cmd ile tıklamak boyanacak kemiği seçer.
+
 ## Yapı
 
 - `core/`: motordan bağımsız çekirdek. Pencere ve grafik API'si bilmez.
