@@ -331,6 +331,18 @@ int main(int argc, char** argv) {
         CHECK(tracks().size() == 3 && tracks()[2].target == 0 && tracks()[2].keys[1].value == 30);
         key(ImGuiKey_A, true);
         CHECK(editor.selectedKeys() == 6);
+
+        // Graph: a key moves in time and value at once, and a drag is one undo step.
+        editor.select("body");
+        editor.showGraph(true);
+        for (int i = 0; i < 3; ++i) step();
+        const size_t before = editor.document().undoCount();
+        const Key grabbed = tracks()[2].keys[1];
+        const ImVec2 to = editor.graphToScreen(1.6, 20);
+        dragScreen(editor.graphToScreen(grabbed.time, grabbed.value), to);
+        CHECK(std::abs(tracks()[2].keys[1].time - 1.6) < 0.02 && std::abs(tracks()[2].keys[1].value - 20) < 0.5);
+        CHECK(editor.document().undoCount() == before + 1);
+        editor.showGraph(false);
     }
 
     // Another program edits the open file: the editor follows, and undo brings it back.

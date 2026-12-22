@@ -53,6 +53,9 @@ public:
     // selected bone, and mirrored ones to the other side.
     size_t selectedKeys() const { return keys_.size(); }
     void selectAllKeys();
+    void showGraph(bool on) { graph_ = on; }
+    void showGhosts(bool on) { ghosts_ = on; }
+    ImVec2 graphToScreen(double time, double value) const;
     void copyKeys();
     void pasteKeys(bool mirrored);
     // Shows an animation at a time; an empty name shows the setup pose.
@@ -126,12 +129,15 @@ private:
     void traceMeshOf(const Slot& slot, const Attachment& attachment, const Json& command);
     void drawWeights(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world) const;
     const Attachment* shownAttachment(const Pose& pose, int slot) const;
-    void drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world);
+    // A ghost is a pale, tinted pose without any of the editing marks.
+    void drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world, const Color& ghost = {1, 1, 1, 1});
     int slotAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const;
     void advanceTime();
     void timelinePanel();
     void timelineToolbar();
     void dopesheet(const Animation& animation);
+    void graph(const Animation& animation);
+    double drawRuler(ImDrawList* list, ImVec2 origin, float labelWidth, float bottom, const Animation& animation);
     void keyEditor(const Animation& animation);
     void treePanel();
     void treeNode(int index);
@@ -176,7 +182,7 @@ private:
     // Animation mode. An empty name means setup mode.
     std::string animation_;
     double time_ = 0;
-    bool playing_ = false, loop_ = true;
+    bool playing_ = false, loop_ = true, ghosts_ = false;
     Physics physics_;  // Runs while playing; a paused pose is the plain animation.
     float rulerX_ = 0, rulerY_ = 0, rulerWidth_ = 1;
     double rulerDuration_ = 1;
@@ -198,6 +204,13 @@ private:
     std::vector<KeyRef> keyStart_;  // Where the selected keys were when a drag began.
     double keyGrab_ = 0;
     std::vector<CopiedKey> copied_;
+    // Graph: the shown value range, which stays put while something is dragged.
+    bool graph_ = false;
+    double graphLow_ = 0, graphHigh_ = 1;
+    float graphTop_ = 0, graphBottom_ = 1;
+    std::vector<double> keyValues_;  // Of the selected keys when a drag began.
+    int graphHandle_ = 0;            // 1 or 2 while a curve handle is dragged.
+    std::string eventName_ = "event";
     std::optional<ImVec2> box_;     // Corner where a selection box was started.
     bool keyDragging_ = false;
     std::string animationName_;

@@ -42,6 +42,8 @@ Kral Gürbüz (`examples/gurbuz`) henüz tek bir 3D tasarım karesidir, iskeleti
 6. Zaman çizelgesinde kutu çizerek ya da Shift ile birden çok kare seç, birlikte sürükle. Cmd+C ve
    Cmd+V kopyalar, Cmd+Shift+V karşı tarafa aynalı yapıştırır. Tek kemiğin kareleri, önce başka bir
    kemik seçilirse ona yapışır. Mirror to Other Side bir kolu resmi ve mesh'iyle karşıya kopyalar.
+7. Zaman çizelgesindeki Graph seçili kemiğin eğrilerini gösterir, kareler ve kollar orada sürüklenir.
+   Ghosts önceki ve sonraki pozları soluk çizer. Add... olay ve çizim sırası karesi ekler.
 
 ## Yapı
 

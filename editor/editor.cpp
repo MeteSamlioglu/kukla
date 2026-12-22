@@ -605,22 +605,47 @@ void Editor::slotsPanel() {
         if (ImGui::Button("Import Layers...")) showDialog(Dialog::Layers);
         ImGui::SetItemTooltip("A Photoshop file, or PNG images that were exported with the full canvas.\nEvery part lands where it was drawn. Files can also be dropped on the window.");
         const int current = s.findSlot(selectedSlot_);
+        const std::vector<int> shown = currentPose().drawOrder;
+        // In an animation the arrows set a key at the current time, otherwise the setup order.
+        const auto shift = [&](int by) {
+            const auto at = std::find(shown.begin(), shown.end(), current);
+            const long to = at - shown.begin() + by;
+            if (at == shown.end() || to < 0 || to >= static_cast<long>(shown.size())) return;
+            if (!animation()) return execute({{"op", "move_slot"}, {"name", selectedSlot_}, {"to", current + by}});
+            std::vector<int> changed = shown;
+            std::swap(changed[at - shown.begin()], changed[to]);
+            Json order = Json::array();
+            for (const int slot : changed) order.push_back(s.slots[slot].name);
+            execute({{"op", "set_draw_order_key"}, {"animation", animation_}, {"time", time_}, {"order", order}});
+        };
         ImGui::BeginDisabled(current < 0);
+        if (ImGui::ArrowButton("forward", ImGuiDir_Up)) shift(1);
+        ImGui::SetItemTooltip("Draws the slot further in front. In an animation this sets a key.");
         ImGui::SameLine();
-        if (ImGui::ArrowButton("forward", ImGuiDir_Up) && current + 1 < static_cast<int>(s.slots.size()))
-            execute({{"op", "move_slot"}, {"name", selectedSlot_}, {"to", current + 1}});
-        ImGui::SameLine();
-        if (ImGui::ArrowButton("backward", ImGuiDir_Down) && current > 0)
-            execute({{"op", "move_slot"}, {"name", selectedSlot_}, {"to", current - 1}});
+        if (ImGui::ArrowButton("backward", ImGuiDir_Down)) shift(-1);
+        ImGui::SetItemTooltip("Draws the slot further back. In an animation this sets a key.");
         ImGui::EndDisabled();
         if (!s.findSkin(skin_)) skin_ = kDefaultSkin;
-        if (s.skins.size() > 1) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        if (ImGui::BeginCombo("##skin", skin_.c_str())) {
+            for (const Skin& skin : s.skins)
+                if (ImGui::Selectable(skin.name.c_str(), skin.name == skin_)) skin_ = skin.name;
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Skin: another look for the same slots.");
+        ImGui::SameLine();
+        if (ImGui::Button("New Skin")) {
+            std::string name = "skin";
+            for (int i = 2; doc_.skeleton().findSkin(name); ++i) name = "skin" + std::to_string(i);
+            execute({{"op", "create_skin"}, {"name", name}});
+            if (doc_.skeleton().findSkin(name)) skin_ = name;
+        }
+        if (skin_ != kDefaultSkin) {
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##skin", skin_.c_str())) {
-                for (const Skin& skin : s.skins)
-                    if (ImGui::Selectable(skin.name.c_str(), skin.name == skin_)) skin_ = skin.name;
-                ImGui::EndCombo();
+            if (ImGui::Button("Delete Skin")) {
+                execute({{"op", "delete_skin"}, {"name", skin_}});
+                skin_ = kDefaultSkin;
             }
         }
         ImGui::Separator();
@@ -646,6 +671,16 @@ void Editor::slotInspector() {
     const Pose pose = currentPose();
     ImGui::PushItemWidth(-90);
     ImGui::SeparatorText(slot.name.c_str());
+    if (renameFor_ != "slot " + slot.name) renameFor_ = "slot " + slot.name, renameText_ = slot.name;
+    ImGui::InputText("Name", &renameText_);
+    if (ImGui::IsItemDeactivatedAfterEdit() && renameText_ != slot.name) {
+        const std::string to = renameText_;
+        execute({{"op", "rename_slot"}, {"name", slot.name}, {"to", to}});
+        renameFor_.clear();
+        if (doc_.skeleton().findSlot(to) == index) selectedSlot_ = to;
+        ImGui::PopItemWidth();
+        return;
+    }
 
     // While painting, the bones are what matters; the rest comes back with the other tools.
     if (const Attachment* found = shownAttachment(pose, index); tool_ == Tool::Weights && found && found->hasMesh()) {
@@ -1441,7 +1476,7 @@ void Editor::timelinePanel() {
             const Animation current = *a;
             // The key editor's column is always there, so that selecting a key does not
             // resize the dopesheet under the mouse.
-            if (ImGui::BeginChild("dopesheet", {-230, 0})) dopesheet(current);
+            if (ImGui::BeginChild("dopesheet", {-230, 0})) graph_ ? graph(current) : dopesheet(current);
             ImGui::EndChild();
             ImGui::SameLine();
             if (ImGui::BeginChild("key")) keyEditor(current);
@@ -1475,6 +1510,25 @@ void Editor::timelineToolbar() {
     if (!animation()) return;
 
     ImGui::SameLine();
+    if (ImGui::Button("Add...")) ImGui::OpenPopup("add key");
+    if (ImGui::BeginPopup("add key")) {
+        ImGui::SetNextItemWidth(140);
+        const bool enter = ImGui::InputText("##event", &eventName_, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((ImGui::Button("Event") || enter) && !eventName_.empty()) {
+            execute({{"op", "set_event"}, {"animation", animation_}, {"name", eventName_}, {"time", time_}, {"number", 0}, {"text", ""}});
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemTooltip("Tells the game that something happens now, such as a footstep.");
+        if (ImGui::Selectable("Key the draw order")) {
+            Json order = Json::array();
+            for (const int slot : currentPose().drawOrder) order.push_back(doc_.skeleton().slots[slot].name);
+            execute({{"op", "set_draw_order_key"}, {"animation", animation_}, {"time", time_}, {"order", order}});
+        }
+        ImGui::SetItemTooltip("Then change it with the arrows in the Slots panel.");
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Delete")) {
         execute({{"op", "delete_animation"}, {"name", animation_}});
         showAnimation({});
@@ -1496,6 +1550,12 @@ void Editor::timelineToolbar() {
     ImGui::SameLine();
     ImGui::Checkbox("Loop", &loop_);
     ImGui::SameLine();
+    ImGui::Checkbox("Graph", &graph_);
+    ImGui::SetItemTooltip("Shows the curves of the selected bone or slot.");
+    ImGui::SameLine();
+    ImGui::Checkbox("Ghosts", &ghosts_);
+    ImGui::SetItemTooltip("Shows the poses shortly before (red) and after (blue) the current one.");
+    ImGui::SameLine();
     double duration = animation()->duration;
     ImGui::SetNextItemWidth(80);
     ImGui::InputDouble("Duration", &duration, 0, 0, "%.2f s");
@@ -1503,6 +1563,218 @@ void Editor::timelineToolbar() {
         execute({{"op", "set_duration"}, {"name", animation_}, {"duration", duration}});
     ImGui::SameLine();
     ImGui::Text("%.2f s", time_);
+}
+
+// Time scale at the top of the dopesheet and the graph; dragging along it moves through time.
+double Editor::drawRuler(ImDrawList* list, ImVec2 origin, float labelWidth, float bottom, const Animation& a) {
+    constexpr float rowHeight = 20, padding = 10;
+    rulerX_ = origin.x + labelWidth;
+    rulerY_ = origin.y + rowHeight / 2;
+    rulerWidth_ = std::max(ImGui::GetContentRegionAvail().x - labelWidth - padding, 50.0f);
+    // Keep the scale fixed while a key is dragged past the end and extends the animation.
+    if (!keyDragging_) rulerDuration_ = a.duration;
+    double step = 0.1;
+    while (step / rulerDuration_ * rulerWidth_ < 45) step *= step < 0.15 ? 5 : 2;
+    for (int i = 0; i * step <= rulerDuration_ + 1e-9; ++i) {
+        const float x = timelineToScreen(i * step).x;
+        list->AddLine({x, origin.y}, {x, bottom}, IM_COL32(255, 255, 255, 25));
+        char label[16];
+        SDL_snprintf(label, sizeof label, "%.1f", i * step);
+        list->AddText({x + 3, origin.y}, IM_COL32(170, 170, 180, 255), label);
+    }
+    const double mouse = std::max(0.0, std::round((ImGui::GetIO().MousePos.x - rulerX_) / rulerWidth_ * rulerDuration_ * 100) / 100);
+    ImGui::SetCursorScreenPos({rulerX_ - padding, origin.y});
+    ImGui::InvisibleButton("ruler", {rulerWidth_ + 2 * padding, rowHeight});
+    if (ImGui::IsItemActive()) {
+        playing_ = false;
+        time_ = std::min(mouse, a.duration);
+    }
+    return mouse;
+}
+
+ImVec2 Editor::graphToScreen(double time, double value) const {
+    return {timelineToScreen(time).x, static_cast<float>(graphBottom_ - (value - graphLow_) / (graphHigh_ - graphLow_) * (graphBottom_ - graphTop_))};
+}
+
+// The curves of the selected bone or slot. Keys move in time and value, the handles of the last
+// clicked key shape the way to the next one.
+void Editor::graph(const Animation& a) {
+    constexpr float labelWidth = 110;
+    static constexpr ImU32 colors[] = {IM_COL32(240, 110, 100, 255), IM_COL32(120, 210, 120, 255), IM_COL32(110, 170, 250, 255), IM_COL32(245, 190, 90, 255),
+                                       IM_COL32(200, 140, 240, 255), IM_COL32(100, 215, 215, 255), IM_COL32(235, 140, 190, 255)};
+    const Skeleton& s = doc_.skeleton();
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 origin = ImGui::GetCursorScreenPos(), room = ImGui::GetContentRegionAvail();
+    std::vector<const Track*> tracks;
+    for (const Track& t : a.tracks)
+        if (selectedSlot_.empty() ? !isSlotChannel(t.channel) && s.bones[t.target].name == selected_
+                                  : isSlotChannel(t.channel) && s.slots[t.target].name == selectedSlot_)
+            tracks.push_back(&t);
+    const float bottom = origin.y + std::max(room.y, 80.0f);
+    const double mouseTime = drawRuler(list, origin, labelWidth, bottom, a);
+    if (tracks.empty()) {
+        ImGui::SetCursorScreenPos({rulerX_, origin.y + 40});
+        ImGui::TextDisabled("Select a bone or slot that has keys in this animation.");
+        return;
+    }
+    graphTop_ = origin.y + 32;
+    graphBottom_ = bottom - 12;
+    if (!keyDragging_ && !graphHandle_) {
+        double low = 1e30, high = -1e30;
+        for (const Track* t : tracks)
+            for (int i = 0; i <= 200; ++i) {
+                const double v = t->sample(a.duration * i / 200);
+                low = std::min(low, v), high = std::max(high, v);
+            }
+        for (const Track* t : tracks)
+            for (const Key& k : t->keys) low = std::min(low, k.value), high = std::max(high, k.value);
+        const double space = std::max((high - low) * 0.12, 0.05);
+        graphLow_ = low - space, graphHigh_ = high + space;
+    }
+    double step = 0.01;
+    for (int i = 0; step / (graphHigh_ - graphLow_) * (graphBottom_ - graphTop_) < 24; ++i) step *= i % 3 == 1 ? 2.5 : 2;
+    for (double v = std::ceil(graphLow_ / step) * step; v <= graphHigh_; v += step) {
+        const float y = graphToScreen(0, v).y;
+        list->AddLine({rulerX_, y}, {rulerX_ + rulerWidth_, y}, IM_COL32(255, 255, 255, std::abs(v) < step / 2 ? 60 : 18));
+        char label[24];
+        SDL_snprintf(label, sizeof label, "%g", std::abs(v) < step / 2 ? 0 : std::round(v * 1000) / 1000);
+        list->AddText({rulerX_ - 8 - ImGui::CalcTextSize(label).x, y - 8}, IM_COL32(170, 170, 180, 255), label);
+    }
+
+    // What is under the mouse: a handle first, then a key.
+    std::optional<KeyRef> hit;
+    int handle = 0;
+    const std::string target = selectedSlot_.empty() ? selected_ : selectedSlot_;
+    ImVec2 handles[2]{};
+    const Key* active = key_ && key_->target == target ? findKey(*key_) : nullptr;
+    const Key* after = nullptr;
+    if (active) {
+        const Track* t = a.find(targetIndex(key_->target, key_->channel), key_->channel);
+        for (const Key& k : t->keys)
+            if (k.time > active->time && !after) after = &k;
+        if (after && active->curve.type == Curve::Type::Bezier) {
+            const auto place = [&](double x, double y) { return graphToScreen(active->time + (after->time - active->time) * x, active->value + (after->value - active->value) * y); };
+            handles[0] = place(active->curve.x1, active->curve.y1);
+            handles[1] = place(active->curve.x2, active->curve.y2);
+            for (int i = 0; i < 2; ++i)
+                if (std::hypot(handles[i].x - io.MousePos.x, handles[i].y - io.MousePos.y) < 8) handle = i + 1;
+        } else {
+            after = nullptr;
+        }
+    }
+    float nearest = 9;
+    for (size_t row = 0; row < tracks.size(); ++row) {
+        const Track& t = *tracks[row];
+        const ImU32 color = colors[row % std::size(colors)];
+        const float y = origin.y + 28 + 18 * static_cast<float>(row);
+        list->AddRectFilled({origin.x + 2, y + 4}, {origin.x + 12, y + 14}, color);
+        list->AddText({origin.x + 17, y}, ImGui::GetColorU32(ImGuiCol_Text), channelName(t.channel));
+        ImVec2 last = graphToScreen(0, t.sample(0));
+        const int points = std::max(2, static_cast<int>(rulerWidth_ / 2));
+        for (int i = 1; i <= points; ++i) {
+            const double time = a.duration * i / points;
+            const ImVec2 next = graphToScreen(time, t.sample(time));
+            list->AddLine(last, next, color, 1.8f);
+            last = next;
+        }
+        for (const Key& k : t.keys) {
+            const ImVec2 at = graphToScreen(k.time, k.value);
+            const KeyRef ref{target, t.channel, k.time};
+            const bool selected = std::find(keys_.begin(), keys_.end(), ref) != keys_.end();
+            list->AddNgonFilled(at, 6, selected ? IM_COL32(255, 255, 255, 255) : color, 4);
+            if (const float d = std::hypot(at.x - io.MousePos.x, at.y - io.MousePos.y); d < nearest) nearest = d, hit = ref;
+        }
+    }
+    if (after)
+        for (int i = 0; i < 2; ++i) {
+            const Key& anchor = i ? *after : *active;
+            list->AddLine(graphToScreen(anchor.time, anchor.value), handles[i], IM_COL32(255, 190, 70, 160));
+            list->AddCircleFilled(handles[i], 5, IM_COL32(255, 190, 70, 255));
+        }
+
+    const bool over = io.MousePos.x > rulerX_ - 12 && io.MousePos.y > origin.y + 20 && io.MousePos.y < bottom;
+    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered()) {
+        playing_ = false;
+        if (handle) {
+            graphHandle_ = handle;
+        } else if (hit) {
+            const bool selected = std::find(keys_.begin(), keys_.end(), *hit) != keys_.end();
+            if (io.KeyShift && selected) {
+                std::erase(keys_, *hit);
+                key_ = keys_.empty() ? std::nullopt : std::optional(keys_.back());
+            } else {
+                if (!selected && !io.KeyShift) keys_.clear();
+                if (!selected) keys_.push_back(*hit);
+                key_ = hit;
+                time_ = hit->time;
+                keyDragging_ = true;
+                keyStart_ = keys_;
+                keyGrab_ = hit->time;
+                dragWorld_ = {io.MousePos.x, io.MousePos.y};
+                keyValues_.clear();
+                for (const KeyRef& k : keys_) {
+                    const Key* key = findKey(k);
+                    keyValues_.push_back(key ? key->value : 0);
+                }
+            }
+        } else {
+            box_ = io.MousePos;
+            if (!io.KeyShift) clearKeys();
+        }
+    }
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (keyDragging_ || graphHandle_) doc_.endMerge();
+        keyDragging_ = false;
+        graphHandle_ = 0;
+    }
+    const double perPixel = (graphHigh_ - graphLow_) / (graphBottom_ - graphTop_);
+    if (graphHandle_ && active && after && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0)) {
+        Curve c = active->curve;
+        const double x = std::clamp(((io.MousePos.x - rulerX_) / rulerWidth_ * rulerDuration_ - active->time) / (after->time - active->time), 0.0, 1.0);
+        const double value = graphHigh_ - (io.MousePos.y - graphTop_) * perPixel, rise = after->value - active->value;
+        // Between two equal values a curve has no height, so only the timing can be shaped.
+        const double y = std::abs(rise) > 1e-9 ? std::clamp((value - active->value) / rise, -4.0, 5.0) : graphHandle_ == 1 ? c.y1 : c.y2;
+        (graphHandle_ == 1 ? c.x1 : c.x2) = round2(x);
+        (graphHandle_ == 1 ? c.y1 : c.y2) = round2(y);
+        Json set = keyCommand("set_key");
+        set["value"] = active->value;
+        set["curve"] = {c.x1, c.y1, c.x2, c.y2};
+        execute(set, "graph.handle");
+    } else if (keyDragging_ && keyStart_.size() == keys_.size() && keyValues_.size() == keys_.size() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        // Shift keeps the drag straight.
+        const double dx = io.MousePos.x - dragWorld_.x, dy = io.MousePos.y - dragWorld_.y;
+        if (!io.KeyShift || std::abs(dx) >= std::abs(dy)) moveKeys(mouseTime - keyGrab_);
+        if (!io.KeyShift || std::abs(dy) > std::abs(dx)) {
+            Json commands = Json::array();
+            for (size_t i = 0; i < keys_.size(); ++i) {
+                Json set = keyCommand("set_key", keys_[i]);
+                set["value"] = std::round((keyValues_[i] - dy * perPixel) * 1000) / 1000;
+                commands.push_back(std::move(set));
+            }
+            attempt([&] { doc_.executeAll(commands, "timeline.move"); });
+        }
+    }
+    if (box_) {
+        const ImVec2 m = io.MousePos, low{std::min(box_->x, m.x), std::min(box_->y, m.y)}, high{std::max(box_->x, m.x), std::max(box_->y, m.y)};
+        list->AddRectFilled(low, high, IM_COL32(255, 190, 70, 30));
+        list->AddRect(low, high, IM_COL32(255, 190, 70, 160));
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            for (const Track* t : tracks)
+                for (const Key& k : t->keys) {
+                    const ImVec2 at = graphToScreen(k.time, k.value);
+                    const KeyRef ref{target, t->channel, k.time};
+                    if (at.x >= low.x && at.x <= high.x && at.y >= low.y && at.y <= high.y && std::find(keys_.begin(), keys_.end(), ref) == keys_.end())
+                        keys_.push_back(ref);
+                }
+            if (!keys_.empty()) key_ = keys_.back();
+            box_.reset();
+        }
+    }
+    const float x = timelineToScreen(time_).x;
+    list->AddLine({x, origin.y}, {x, bottom}, IM_COL32(255, 90, 90, 255), 1.5f);
+    ImGui::SetCursorScreenPos({origin.x, bottom - 1});
+    ImGui::Dummy({1, 1});
 }
 
 void Editor::dopesheet(const Animation& a) {
@@ -1521,22 +1793,7 @@ void Editor::dopesheet(const Animation& a) {
         return std::max(0.0, std::round((x - rulerX_) / rulerWidth_ * rulerDuration_ * 100) / 100);
     };
 
-    double step = 0.1;
-    while (step / rulerDuration_ * rulerWidth_ < 45) step *= step < 0.15 ? 5 : 2;
-    for (int i = 0; i * step <= rulerDuration_ + 1e-9; ++i) {
-        const float x = timelineToScreen(i * step).x;
-        list->AddLine({x, origin.y}, {x, bottom}, IM_COL32(255, 255, 255, 25));
-        char label[16];
-        SDL_snprintf(label, sizeof label, "%.1f", i * step);
-        list->AddText({x + 3, origin.y}, IM_COL32(170, 170, 180, 255), label);
-    }
-
-    ImGui::SetCursorScreenPos({rulerX_ - padding, origin.y});
-    ImGui::InvisibleButton("ruler", {rulerWidth_ + 2 * padding, rowHeight});
-    if (ImGui::IsItemActive()) {
-        playing_ = false;
-        time_ = std::min(toTime(mouse.x), a.duration);
-    }
+    drawRuler(list, origin, labelWidth, bottom, a);
 
     for (size_t row = 0; row < a.tracks.size(); ++row) {
         const Track& track = a.tracks[row];
@@ -1843,6 +2100,16 @@ void Editor::viewportPanel() {
         const ImVec2 origin = worldToScreen({0, 0});
         list->AddLine({viewPos_.x, origin.y}, {end.x, origin.y}, IM_COL32(220, 90, 90, 130));
         list->AddLine({origin.x, viewPos_.y}, {origin.x, end.y}, IM_COL32(100, 200, 110, 130));
+        if (const Animation* a = animation(); a && ghosts_ && !playing_)
+            for (int i = 3; i >= 1; --i)
+                for (const int side : {-1, 1}) {
+                    double time = time_ + side * i * 0.1;
+                    if (loop_) time = std::fmod(time + a->duration * 100, a->duration);
+                    else if (time < 0 || time > a->duration) continue;
+                    const Pose other = doc_.skeleton().pose(a, time);
+                    const double strength = 0.26 - 0.06 * i;
+                    drawSlots(list, other, worldTransforms(other.bones), side < 0 ? Color{1, 0.45, 0.45, strength} : Color{0.45, 0.65, 1, strength});
+                }
         drawSlots(list, pose, world);
         drawSkeleton(list, pose.bones, world, hoveredBone < static_cast<int>(world.size()) ? hoveredBone : -1);
         if (dragging_ && tool_ == Tool::Create)
@@ -1912,7 +2179,7 @@ const Attachment* Editor::shownAttachment(const Pose& pose, int slot) const {
     return doc_.skeleton().attachment(slot, pose.slots[slot].attachment, skin_);
 }
 
-void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world) {
+void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world, const Color& ghost) {
     const Skeleton& s = doc_.skeleton();
     for (const int index : pose.drawOrder) {
         const Attachment* a = shownAttachment(pose, index);
@@ -1927,7 +2194,7 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
             continue;
         }
         const Color& c = pose.slots[index].color;
-        const auto channel = [&](int i) { return static_cast<float>(c[i] * (i < 3 ? c[3] : 1)); };
+        const auto channel = [&](int i) { return static_cast<float>(c[i] * ghost[i] * (i < 3 ? c[3] * ghost[3] : 1)); };
         const ImU32 tint = ImGui::ColorConvertFloat4ToU32({channel(0), channel(1), channel(2), channel(3)});
         list->AddCallback(setBlend, reinterpret_cast<void*>(static_cast<intptr_t>(s.slots[index].blend)));
         list->PushTexture(static_cast<ImTextureID>(image.texture));
@@ -1943,6 +2210,7 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
         list->PopTexture();
     }
     list->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
+    if (ghost[3] < 1) return;
     if (tool_ == Tool::Weights) drawWeights(list, pose, world);
     if (const int index = s.findSlot(selectedSlot_); index >= 0) {
         if (const Attachment* a = shownAttachment(pose, index)) {
