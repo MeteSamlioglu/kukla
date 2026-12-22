@@ -19,7 +19,8 @@ namespace kukla {
 
 class Editor {
 public:
-    enum class Tool { Select, Move, Rotate, Create, Deform };
+    enum class Tool { Select, Move, Rotate, Create, Deform, Weights };
+    enum class Brush { Add, Remove, Smooth };
 
     explicit Editor(SDL_Window* window);
 
@@ -39,6 +40,8 @@ public:
     void select(const std::string& bone) { selected_ = bone; }
     void selectSlot(const std::string& slot) { selectedSlot_ = slot; }
     void setDeformRadius(float radius) { deformRadius_ = radius; }
+    void setBrush(Brush brush, float strength) { brush_ = brush, strength_ = strength; }
+    void setPaintBone(const std::string& bone) { paintBone_ = bone; }
     void setTool(Tool tool) { tool_ = tool; }
     // Shows an animation at a time; an empty name shows the setup pose.
     void showAnimation(const std::string& name, double time = 0);
@@ -88,6 +91,9 @@ private:
     void ikInspector(int bone);
     void meshInspector(const Slot& slot, const Attachment& attachment, const std::string& skin);
     void handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
+    void weightInspector(const Slot& slot, const Attachment& attachment, const Json& command);
+    void handleWeights(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
+    void drawWeights(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world) const;
     const Attachment* shownAttachment(const Pose& pose, int slot) const;
     void drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world);
     int slotAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const;
@@ -152,6 +158,12 @@ private:
     // Deform tool: how strongly each mesh point follows the mouse, and where it started.
     std::vector<double> deformPull_;
     std::vector<Vec2> deformStart_;
+    // Weights tool: the bone being painted, and the stroke so far.
+    std::string paintBone_;
+    Brush brush_ = Brush::Add;
+    float strength_ = 0.5f;
+    std::vector<std::vector<Influence>> weightStart_;
+    std::vector<double> weightPull_;
     std::optional<KeyRef> key_;
     bool keyDragging_ = false;
     std::string animationName_;

@@ -152,6 +152,47 @@ int main(int argc, char** argv) {
     key(ImGuiKey_Z, true);
     CHECK(editor.document().skeleton().animations[0].deforms.empty());
 
+    // Weights tool: one stroke over the right half of a bar gives it to the second bone.
+    {
+        Document bar;
+        bar.executeAll(Json::parse(R"([
+            {"op":"create_bone","name":"a","length":100},
+            {"op":"create_bone","name":"b","parent":"a","x":100,"length":100},
+            {"op":"create_slot","name":"bar","bone":"a","attachment":"bar"},
+            {"op":"set_attachment","slot":"bar","name":"bar","image":"none.png","width":200,"height":40,"x":100},
+            {"op":"grid_mesh","slot":"bar","name":"bar","columns":4,"rows":1}])"));
+        bar.save(path);
+        editor.open(path);
+        for (int i = 0; i < 4; ++i) step();
+        const auto weight = [&](int point, const char* bone) {
+            const Skeleton& s = editor.document().skeleton();
+            const Mesh& mesh = s.attachment(0, "bar", "")->mesh;
+            if (mesh.weights.empty()) return s.slots[0].bone == s.find(bone) ? 1.0 : 0.0;
+            for (const Influence& i : mesh.weights[point])
+                if (i.bone == s.find(bone)) return i.weight;
+            return 0.0;
+        };
+        editor.selectSlot("bar");
+        editor.setPaintBone("b");
+        editor.setDeformRadius(45);
+        editor.setBrush(Editor::Brush::Add, 1);
+        key(ImGuiKey_P);
+        const size_t undos = editor.document().undoCount();
+        drag({200, -20}, {200, 20});
+        CHECK(weight(4, "b") > 0.99 && weight(9, "b") > 0.99);
+        CHECK(weight(0, "b") == 0 && weight(2, "b") == 0);
+        CHECK(editor.document().undoCount() == undos + 1);
+        // Smoothing spreads it to the neighbours, removing gives it back to the slot's bone.
+        editor.setBrush(Editor::Brush::Smooth, 1);
+        drag({150, -20}, {150, 20});
+        CHECK(weight(3, "b") > 0.1 && weight(3, "b") < 0.9);
+        CHECK(std::abs(weight(3, "a") + weight(3, "b") - 1) < 0.001);
+        editor.setBrush(Editor::Brush::Remove, 1);
+        drag({200, -20}, {200, 20});
+        CHECK(weight(4, "b") < 0.01 && weight(4, "a") > 0.99);
+        key(ImGuiKey_Q);
+    }
+
     // Another program edits the open file: the editor follows, and undo brings it back.
     withAnimation.save(path);
     editor.open(path);

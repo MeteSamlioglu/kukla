@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <numbers>
+#include <set>
 
 namespace kukla {
 namespace {
@@ -274,6 +276,7 @@ void Editor::shortcuts() {
     if (chord(ImGuiKey_E)) tool_ = Tool::Rotate;
     if (chord(ImGuiKey_B)) tool_ = Tool::Create;
     if (chord(ImGuiKey_R)) tool_ = Tool::Deform;
+    if (chord(ImGuiKey_P)) tool_ = Tool::Weights;
 }
 
 void Editor::menuBar() {
@@ -455,6 +458,16 @@ void Editor::slotInspector() {
     ImGui::PushItemWidth(-90);
     ImGui::SeparatorText(slot.name.c_str());
 
+    // While painting, the bones are what matters; the rest comes back with the other tools.
+    if (const Attachment* found = shownAttachment(pose, index); tool_ == Tool::Weights && found && found->hasMesh()) {
+        const Attachment a = *found;
+        const Skin* skin = doc_.skeleton().findSkin(skin_);
+        weightInspector(slot, a, {{"op", "set_weights"}, {"slot", slot.name},
+                                  {"skin", skin && skin->find(index, a.name) ? skin_ : kDefaultSkin}, {"name", a.name}});
+        ImGui::PopItemWidth();
+        return;
+    }
+
     if (ImGui::BeginCombo("Bone", doc_.skeleton().bones[slot.bone].name.c_str())) {
         for (size_t i = 0; i < pose.bones.size(); ++i)
             if (ImGui::Selectable(pose.bones[i].name.c_str(), static_cast<int>(i) == slot.bone))
@@ -596,25 +609,244 @@ void Editor::meshInspector(const Slot& slot, const Attachment& a, const std::str
     ImGui::Text("%d points, %s", static_cast<int>(a.mesh.points.size()),
                 a.mesh.weights.empty() ? "follows its bone" : "weighted");
     if (ImGui::Button("Bend With Bones")) {
-        // The slot's bone, its parent and everything below it.
-        const auto& bones = doc_.skeleton().bones;
-        std::vector<bool> below(bones.size());
+        // The slot's bone, its parent and the bones below it. Bones that carry pictures of their
+        // own are left out with everything below them: a body must not stick to its arms.
+        const Skeleton& skeleton = doc_.skeleton();
+        const auto carries = [&](int bone) {
+            return std::any_of(skeleton.slots.begin(), skeleton.slots.end(), [&](const Slot& other) { return other.bone == bone; });
+        };
+        std::vector<bool> below(skeleton.bones.size());
         below[slot.bone] = true;
-        Json names = Json::array({bones[slot.bone].name});
-        if (bones[slot.bone].parent >= 0 && bones[bones[slot.bone].parent].length > 0)
-            names.push_back(bones[bones[slot.bone].parent].name);
-        for (size_t i = 0; i < bones.size(); ++i) {
-            if (bones[i].parent < 0 || !below[bones[i].parent]) continue;
+        Json names = Json::array({skeleton.bones[slot.bone].name});
+        const int parent = skeleton.bones[slot.bone].parent;
+        if (parent >= 0 && skeleton.bones[parent].length > 0) names.push_back(skeleton.bones[parent].name);
+        for (size_t i = 0; i < skeleton.bones.size(); ++i) {
+            if (skeleton.bones[i].parent < 0 || !below[skeleton.bones[i].parent] || carries(static_cast<int>(i))) continue;
             below[i] = true;
-            names.push_back(bones[i].name);
+            names.push_back(skeleton.bones[i].name);
         }
         Json weights = command("auto_weights");
         weights["bones"] = names;
         execute(weights);
     }
-    ImGui::SetItemTooltip("Weights every point by its distance to the slot's bone, its parent and its children.");
+    ImGui::SetItemTooltip("Weights every point by its distance to the slot's bone, its parent and the bones below it that carry no picture.");
     ImGui::SameLine();
-    if (ImGui::Button("Remove Mesh")) execute(command("delete_mesh"));
+    if (ImGui::Button("Remove Mesh")) return execute(command("delete_mesh"));
+    weightInspector(slot, a, command("set_weights"));
+}
+
+namespace {
+
+// Weights with an entry for every point, also where the mesh leaves them out.
+std::vector<std::vector<Influence>> fullWeights(const Mesh& mesh, int own) {
+    std::vector<std::vector<Influence>> weights = mesh.weights;
+    weights.resize(mesh.points.size());
+    for (auto& point : weights)
+        if (point.empty()) point.push_back({own, 1});
+    return weights;
+}
+
+double weightOf(const std::vector<Influence>& point, int bone) {
+    for (const Influence& i : point)
+        if (i.bone == bone) return i.weight;
+    return 0;
+}
+
+// Gives a bone this weight; the others share the rest as before. A point always needs some
+// bone, so what the last one gives up goes to `rest`.
+void setWeight(std::vector<Influence>& point, int bone, double weight, int rest) {
+    const double others = 1 - weightOf(point, bone);
+    std::erase_if(point, [&](const Influence& i) { return i.bone == bone; });
+    if (others < 1e-6) {
+        point.clear();
+        if (weight < 1 && rest == bone) weight = 1;
+        if (weight < 1) point.push_back({rest, 1 - weight});
+    } else {
+        for (Influence& i : point) i.weight *= (1 - weight) / others;
+    }
+    if (weight > 0) point.push_back({bone, weight});
+    std::erase_if(point, [](const Influence& i) { return i.weight < 0.005; });
+}
+
+// Moves every point towards the average of its neighbours, by up to 1 per point.
+std::vector<std::vector<Influence>> smoothWeights(const Mesh& mesh, const std::vector<std::vector<Influence>>& weights,
+                                                  const std::vector<double>& amount) {
+    std::vector<std::set<int>> neighbours(weights.size());
+    for (const auto& t : mesh.triangles)
+        for (int i = 0; i < 3; ++i) neighbours[t[i]].insert({t[(i + 1) % 3], t[(i + 2) % 3]});
+    std::vector<std::vector<Influence>> result = weights;
+    for (size_t p = 0; p < weights.size(); ++p) {
+        if (amount[p] <= 0 || neighbours[p].empty()) continue;
+        std::map<int, double> sum;
+        for (const Influence& i : weights[p]) sum[i.bone] += i.weight * (1 - amount[p]);
+        for (const int n : neighbours[p])
+            for (const Influence& i : weights[n]) sum[i.bone] += i.weight * amount[p] / static_cast<double>(neighbours[p].size());
+        result[p].clear();
+        for (const auto& [bone, weight] : sum)
+            if (weight >= 0.005) result[p].push_back({bone, weight});
+    }
+    return result;
+}
+
+Json weightsToJson(const Skeleton& s, const std::vector<std::vector<Influence>>& weights) {
+    Json json = Json::array();
+    for (const auto& point : weights) {
+        Json entry = Json::object();
+        for (const Influence& i : point) entry[s.bones[i.bone].name] = std::round(i.weight * 10000) / 10000;
+        json.push_back(std::move(entry));
+    }
+    return json;
+}
+
+}  // namespace
+
+void Editor::weightInspector(const Slot& slot, const Attachment& a, const Json& command) {
+    const Skeleton& s = doc_.skeleton();
+    ImGui::SeparatorText("Weights");
+    const auto weights = fullWeights(a.mesh, slot.bone);
+    const auto apply = [&](const std::vector<std::vector<Influence>>& changed) {
+        Json set = command;
+        set["weights"] = weightsToJson(s, changed);
+        execute(set);
+    };
+    std::map<int, double> bound;  // Bone and its average weight.
+    for (const auto& point : weights)
+        for (const Influence& i : point) bound[i.bone] += i.weight / static_cast<double>(weights.size());
+    if (const int paint = s.find(paintBone_); paint < 0) paintBone_ = s.bones[slot.bone].name;
+    else bound.try_emplace(paint, 0);
+
+    std::optional<int> removed;
+    for (const auto& [bone, share] : bound) {
+        ImGui::PushID(bone);
+        const std::string& name = s.bones[bone].name;
+        char label[32];
+        SDL_snprintf(label, sizeof label, "%.0f%%", share * 100);
+        if (ImGui::RadioButton(name.c_str(), name == paintBone_)) {
+            paintBone_ = name;
+            tool_ = Tool::Weights;
+        }
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60);
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 14);
+        ImGui::BeginDisabled(bound.size() < 2);
+        if (ImGui::SmallButton("x")) removed = bone;
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("Takes this bone out; the others take over its points.");
+        ImGui::PopID();
+    }
+    if (ImGui::BeginCombo("Add Bone", "Choose...")) {
+        for (size_t i = 0; i < s.bones.size(); ++i)
+            if (!bound.contains(static_cast<int>(i)) && ImGui::Selectable(s.bones[i].name.c_str())) {
+                paintBone_ = s.bones[i].name;
+                tool_ = Tool::Weights;
+            }
+        ImGui::EndCombo();
+    }
+    if (removed) {
+        auto changed = weights;
+        const int rest = *removed != slot.bone ? slot.bone : (bound.begin()->first != *removed ? bound.begin() : std::next(bound.begin()))->first;
+        for (auto& point : changed) setWeight(point, *removed, 0, rest);
+        if (paintBone_ == s.bones[*removed].name) paintBone_ = s.bones[rest].name;
+        return apply(changed);
+    }
+    if (ImGui::Button("Auto Weights")) {
+        Json names = Json::array();
+        for (const auto& [bone, share] : bound) names.push_back(s.bones[bone].name);
+        Json automatic = command;
+        automatic["op"] = "auto_weights";
+        automatic["bones"] = names;
+        return execute(automatic);
+    }
+    ImGui::SetItemTooltip("Weights every point by its distance to the bones listed above.");
+    ImGui::SameLine();
+    if (ImGui::Button("Smooth All")) apply(smoothWeights(a.mesh, weights, std::vector<double>(weights.size(), 0.5)));
+}
+
+void Editor::handleWeights(const Pose& pose, const std::vector<Affine>& world, bool viewHovered) {
+    const Skeleton& s = doc_.skeleton();
+    const ImGuiIO& io = ImGui::GetIO();
+    const int slot = s.findSlot(selectedSlot_), bone = s.find(paintBone_);
+    const Attachment* a = slot >= 0 ? shownAttachment(pose, slot) : nullptr;
+    const bool started = viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (started) {
+        playing_ = false;
+        key_.reset();
+        // Ctrl-click takes over the bone under the mouse, a click beside the mesh another picture.
+        if (io.KeyCtrl) {
+            if (const int hit = boneAt(io.MousePos, pose.bones, world); hit >= 0) paintBone_ = s.bones[hit].name;
+            return;
+        }
+    }
+    if (!started && !dragging_) return;
+    std::vector<double> reach;
+    double strongest = 0;
+    if (a && a->hasMesh()) {
+        const Vec2 mouse = screenToWorld(io.MousePos);
+        for (const Vec2 p : s.worldPoints(slot, *a, pose, world)) {
+            const double t = std::clamp(1 - std::hypot(p.x - mouse.x, p.y - mouse.y) / deformRadius_, 0.0, 1.0);
+            reach.push_back(t * t * (3 - 2 * t) * strength_);
+            strongest = std::max(strongest, reach.back());
+        }
+    }
+    if (started) {
+        const int hit = slotAt(io.MousePos, pose, world);
+        if (strongest <= 0 || bone < 0) {
+            selectedSlot_ = hit >= 0 ? s.slots[hit].name : "";
+            if (hit >= 0) paintBone_ = selected_ = s.bones[s.slots[hit].bone].name;
+            return;
+        }
+        dragging_ = true;
+        weightStart_ = fullWeights(a->mesh, s.slots[slot].bone);
+        weightPull_.assign(weightStart_.size(), 0);
+    }
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !a || bone < 0 || reach.size() != weightPull_.size()) {
+        dragging_ = false;
+        doc_.endMerge();
+        return;
+    }
+    if (!started && io.MouseDelta.x == 0 && io.MouseDelta.y == 0) return;
+
+    // Going over a point again within one stroke does not add up, so the result is predictable.
+    // Smoothing does add up: it is meant to be rubbed in.
+    std::vector<std::vector<Influence>> weights;
+    if (brush_ == Brush::Smooth) {
+        for (double& r : reach) r *= 0.35;
+        weights = smoothWeights(a->mesh, fullWeights(a->mesh, s.slots[slot].bone), reach);
+    } else {
+        weights = weightStart_;
+        const bool remove = (brush_ == Brush::Remove) != io.KeyAlt;
+        for (size_t i = 0; i < weights.size(); ++i) {
+            weightPull_[i] = std::max(weightPull_[i], reach[i]);
+            if (weightPull_[i] <= 0) continue;
+            const double before = weightOf(weights[i], bone);
+            const int parent = s.bones[bone].parent;
+            const int rest = bone != s.slots[slot].bone ? s.slots[slot].bone : parent >= 0 ? parent : bone;
+            setWeight(weights[i], bone, remove ? before * (1 - weightPull_[i]) : before + (1 - before) * weightPull_[i], rest);
+        }
+    }
+    const std::string owner = s.findSkin(skin_) && s.findSkin(skin_)->find(slot, a->name) ? skin_ : kDefaultSkin;
+    execute({{"op", "set_weights"}, {"slot", selectedSlot_}, {"skin", owner}, {"name", a->name}, {"weights", weightsToJson(s, weights)}},
+            "viewport.weights");
+}
+
+void Editor::drawWeights(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world) const {
+    const Skeleton& s = doc_.skeleton();
+    const int slot = s.findSlot(selectedSlot_), bone = s.find(paintBone_);
+    const Attachment* a = slot >= 0 ? shownAttachment(pose, slot) : nullptr;
+    if (!a || !a->hasMesh() || bone < 0) return;
+    const std::vector<Vec2> points = s.worldPoints(slot, *a, pose, world);
+    const auto weights = fullWeights(a->mesh, s.slots[slot].bone);
+    // From blue over green and yellow to red.
+    const auto color = [&](int i) {
+        float r, g, b;
+        ImGui::ColorConvertHSVtoRGB(0.66f * (1 - static_cast<float>(weightOf(weights[i], bone))), 0.9f, 1, r, g, b);
+        return ImGui::ColorConvertFloat4ToU32({r, g, b, 0.6f});
+    };
+    const int count = static_cast<int>(a->mesh.triangles.size()) * 3;
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    list->PrimReserve(count, count);
+    for (const auto& t : a->mesh.triangles)
+        for (const int i : t) list->PrimVtx(worldToScreen(points[i]), white, color(i));
 }
 
 void Editor::handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered) {
@@ -1218,6 +1450,7 @@ void Editor::viewportPanel() {
             if (slot >= 0) hoveredBone = doc_.skeleton().slots[slot].bone;
         }
         if (tool_ == Tool::Deform) handleDeform(pose, world, hovered);
+        else if (tool_ == Tool::Weights) handleWeights(pose, world, hovered);
         else handleTool(pose.bones, world, hoveredBone, hovered);
         pose = currentPose();  // The tool may have edited the skeleton.
         world = worldTransforms(pose.bones);
@@ -1255,12 +1488,27 @@ void Editor::viewportPanel() {
         toolButton("Rotate (E)", Tool::Rotate);
         toolButton("Create bone (B)", Tool::Create);
         toolButton("Deform (R)", Tool::Deform);
-        if (tool_ == Tool::Deform) {
+        toolButton("Weights (P)", Tool::Weights);
+        ImGui::TextDisabled("%.0f%%   %s", zoom_ * 100, animation() ? animation_.c_str() : "setup pose");
+        // Options of the current tool, on a line of their own.
+        ImGui::SetCursorScreenPos({viewPos_.x + 10, viewPos_.y + 40});
+        if (tool_ == Tool::Weights) {
+            int brush = static_cast<int>(brush_);
+            ImGui::RadioButton("Add", &brush, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("Remove", &brush, 1);
+            ImGui::SameLine();
+            ImGui::RadioButton("Smooth", &brush, 2);
+            brush_ = static_cast<Brush>(brush);
+            ImGui::SameLine();
             ImGui::SetNextItemWidth(110);
-            ImGui::SliderFloat("Radius", &deformRadius_, 1, 200, "%.0f");
+            ImGui::SliderFloat("Strength", &strength_, 0.05f, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SameLine();
         }
-        ImGui::TextDisabled("%.0f%%   %s", zoom_ * 100, animation() ? animation_.c_str() : "setup pose");
+        if (tool_ == Tool::Deform || tool_ == Tool::Weights) {
+            ImGui::SetNextItemWidth(110);
+            ImGui::SliderFloat("Radius", &deformRadius_, 1, 400, "%.0f", ImGuiSliderFlags_Logarithmic);
+        }
     }
     ImGui::End();
 }
@@ -1322,6 +1570,7 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
         list->PopTexture();
     }
     list->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
+    if (tool_ == Tool::Weights) drawWeights(list, pose, world);
     if (const int index = s.findSlot(selectedSlot_); index >= 0) {
         if (const Attachment* a = shownAttachment(pose, index)) {
             const std::vector<Vec2> points = s.worldPoints(index, *a, pose, world);
@@ -1335,7 +1584,7 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
                 for (const Vec2 p : points) list->AddCircleFilled(worldToScreen(p), 3, IM_COL32(255, 190, 70, 255));
         }
     }
-    if (tool_ == Tool::Deform && !selectedSlot_.empty())
+    if ((tool_ == Tool::Deform || tool_ == Tool::Weights) && !selectedSlot_.empty())
         list->AddCircle(ImGui::GetIO().MousePos, static_cast<float>(deformRadius_ * zoom_), IM_COL32(255, 255, 255, 60));
 }
 

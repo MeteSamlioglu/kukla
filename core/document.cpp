@@ -250,6 +250,31 @@ Json pointsToJson(const std::vector<Vec2>& points) {
     return json;
 }
 
+// Reads one {"bone": weight} entry per point; normalized here.
+std::vector<std::vector<Influence>> weightsFrom(const Skeleton& s, const Json& json, size_t count) {
+    std::vector<std::vector<Influence>> result;
+    if (!json.contains("weights")) fail("'weights' is required");
+    const Json& weights = json["weights"];
+    if (!weights.is_array() || weights.size() != count) fail("'weights' must have one entry per point");
+    for (const Json& w : weights) {
+        objectOrFail(w, "weight entry");
+        std::vector<Influence> influences;
+        double sum = 0;
+        for (const auto& [bone, value] : w.items()) {
+            if (!value.is_number() || !(value.get<double>() >= 0) || !std::isfinite(value.get<double>()))
+                fail("weights must be numbers of at least 0");
+            if (value == 0) continue;
+            influences.push_back({boneOrFail(s, bone), value});
+            sum += value.get<double>();
+        }
+        // Leave weights that already add up alone, so that saving and loading changes nothing.
+        if (std::abs(sum - 1) > 1e-9)
+            for (Influence& i : influences) i.weight /= sum;
+        result.push_back(std::move(influences));
+    }
+    return result;
+}
+
 // Reads points, triangles and weights ({"bone": weight} per point; normalized here).
 Mesh meshFrom(const Skeleton& s, const Json& json) {
     Mesh mesh;
@@ -267,24 +292,7 @@ Mesh meshFrom(const Skeleton& s, const Json& json) {
         mesh.triangles.push_back(triangle);
     }
     if (!json.contains("weights")) return mesh;
-    const Json& weights = json["weights"];
-    if (!weights.is_array() || weights.size() != mesh.points.size()) fail("'weights' must have one entry per point");
-    for (const Json& w : weights) {
-        objectOrFail(w, "weight entry");
-        std::vector<Influence> influences;
-        double sum = 0;
-        for (const auto& [bone, value] : w.items()) {
-            if (!value.is_number() || !(value.get<double>() >= 0) || !std::isfinite(value.get<double>()))
-                fail("weights must be numbers of at least 0");
-            if (value == 0) continue;
-            influences.push_back({boneOrFail(s, bone), value});
-            sum += value.get<double>();
-        }
-        // Leave weights that already add up alone, so that saving and loading changes nothing.
-        if (std::abs(sum - 1) > 1e-9)
-            for (Influence& i : influences) i.weight /= sum;
-        mesh.weights.push_back(std::move(influences));
-    }
+    mesh.weights = weightsFrom(s, json, mesh.points.size());
     return mesh;
 }
 
@@ -846,7 +854,7 @@ void apply(Skeleton& s, const Json& command) {
         readAttachment(command, a);
         if (entry == skin.entries.end()) skin.entries.push_back({slot, a});
         else entry->attachment = a;
-    } else if (op == "set_mesh" || op == "grid_mesh" || op == "auto_weights" || op == "delete_mesh") {
+    } else if (op == "set_mesh" || op == "grid_mesh" || op == "auto_weights" || op == "set_weights" || op == "delete_mesh") {
         const int slot = slotOrFail(s, stringAt(command, "slot"));
         const std::string name = stringAt(command, "name");
         Skin& skin = skinOrFail(s, command.contains("skin") ? stringAt(command, "skin") : kDefaultSkin);
@@ -863,6 +871,10 @@ void apply(Skeleton& s, const Json& command) {
             for (const double n : {columns, rows})
                 if (n != std::floor(n) || n < 1 || n > 50) fail("'columns' and 'rows' must be whole numbers from 1 to 50");
             a->mesh = gridMesh(*a, static_cast<int>(columns), static_cast<int>(rows));
+        } else if (op == "set_weights") {
+            checkKeys(command, {"op", "slot", "skin", "name", "weights"});
+            if (!a->hasMesh()) fail("'" + name + "' has no mesh");
+            a->mesh.weights = weightsFrom(s, command, a->mesh.points.size());
         } else if (op == "auto_weights") {
             checkKeys(command, {"op", "slot", "skin", "name", "bones"});
             if (!a->hasMesh()) fail("'" + name + "' has no mesh");

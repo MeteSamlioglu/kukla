@@ -310,6 +310,23 @@ int main() {
     slots();
     meshes();
     ik();
+    {   // Weights can be replaced without touching the mesh or its deform keys.
+        Document doc;
+        doc.executeAll(Json::parse(R"([
+            {"op":"create_bone","name":"a"},{"op":"create_bone","name":"b","parent":"a"},
+            {"op":"create_slot","name":"s","bone":"a","attachment":"m"},
+            {"op":"set_attachment","slot":"s","name":"m","image":"m.png","width":10,"height":10},
+            {"op":"grid_mesh","slot":"s","name":"m","columns":1,"rows":1},
+            {"op":"create_animation","name":"x","duration":1},
+            {"op":"set_deform_key","animation":"x","slot":"s","attachment":"m","time":0,"offsets":[[1,0],[0,0],[0,0],[0,0]]},
+            {"op":"set_weights","slot":"s","name":"m","weights":[{"a":3,"b":1},{},{"b":1},{"a":1}]}])"));
+        const Mesh& mesh = doc.skeleton().skins[0].entries[0].attachment.mesh;
+        CHECK_NEAR(mesh.weights[0][0].weight, 0.75);
+        CHECK(mesh.weights[1].empty() && doc.skeleton().animations[0].deforms.size() == 1);
+        CHECK_THROWS(doc.execute(Json::parse(R"({"op":"set_weights","slot":"s","name":"m","weights":[{"a":1}]})")));
+        CHECK_THROWS(doc.execute(Json::parse(R"({"op":"set_weights","slot":"s","name":"m","weights":[{"c":1},{},{},{}]})")));
+    }
+
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;
 }
