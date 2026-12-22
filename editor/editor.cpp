@@ -2359,8 +2359,8 @@ void Editor::drawSkeleton(ImDrawList* list, const std::vector<Bone>& bones, cons
             const float w = std::min(7.0f, len * 0.15f), nx = -dy / len * w, ny = dx / len * w;
             const ImVec2 m{a.x + dx * 0.15f, a.y + dy * 0.15f};
             const ImVec2 left{m.x + nx, m.y + ny}, right{m.x - nx, m.y - ny};
-            list->AddTriangleFilled(a, left, right, color);
-            list->AddTriangleFilled(left, b, right, color);
+            // Clockwise and in one piece: ImGui smooths edges outwards only in that order.
+            list->AddQuadFilled(a, right, b, left, color);
         }
         list->AddCircleFilled(a, 4, IM_COL32(25, 25, 30, 255));
         list->AddCircle(a, 4, color, 0, 2);

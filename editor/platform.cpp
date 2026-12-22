@@ -51,12 +51,25 @@ Platform::Platform(const Options& options) : hidden_(options.hidden) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 
+        // Smooth edges for meshes too, which ImGui does not smooth.
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+
         SDL_WindowFlags flags =
             SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
         if (hidden_) flags |= SDL_WINDOW_HIDDEN;
-        window_ = SDL_CreateWindow("Kukla", options.width, options.height, flags);
+        const auto create = [&] {
+            window_ = SDL_CreateWindow("Kukla", options.width, options.height, flags);
+            gl_ = window_ ? SDL_GL_CreateContext(window_) : nullptr;
+        };
+        create();
+        if (!gl_) {  // Some drivers have no multisampling: do without.
+            if (window_) SDL_DestroyWindow(window_);
+            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+            create();
+        }
         if (!window_) failSdl("SDL_CreateWindow");
-        gl_ = SDL_GL_CreateContext(window_);
         if (!gl_) failSdl("SDL_GL_CreateContext");
         SDL_GL_SetSwapInterval(hidden_ ? 0 : 1);
 
