@@ -24,6 +24,9 @@ Kral Poyraz ve Pıtır, Kukla için çizilmiş özgün karakterlerdir. Çizimler
 `examples/poyraz/source` ve `examples/pitir/source` içindeki `art.mjs` (Chrome gerekir) ve `rig.mjs` üretir. `rig.mjs`
 yeniden çalıştırılırsa dosyada editörle yapılan değişikliklerin üzerine yazar.
 
+Kral Gürbüz (`examples/gurbuz`) henüz tek bir 3D tasarım karesidir, iskeleti yoktur. Modeli
+`source/scene.glsl` içindedir, `source/render.mjs` Chrome ile PNG'ye çevirir.
+
 ## Yapı
 
 - `core/`: motordan bağımsız çekirdek. Pencere ve grafik API'si bilmez.
