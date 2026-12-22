@@ -166,10 +166,10 @@ const arc = (s) => EYE.ry * Math.sqrt(1 - s * s);
 const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const outside = (s, side) => [s * (EYE.rx + 5.5), side * Math.sqrt(1 - s * s) * (EYE.ry + 7.5)];
 // The eye's edge moved sideways by `by`, so the lash line is equally thick all along it.
-const lash = (edge, by) => (s) => {
+const lash = (edge, half) => (s) => {
   const angle = clamp(Math.asin(s), -1.5, 1.5), at = (a) => [Math.sin(a) * EYE.rx, edge(Math.sin(a))];
   const [x0, y0] = at(angle - 0.02), [x1, y1] = at(angle + 0.02), l = Math.hypot(x1 - x0, y1 - y0) || 1;
-  by *= 1 - 0.7 * Math.abs(s) ** 7;  // Lashes end in a point.
+  const by = half * (1 - 0.7 * Math.abs(s) ** 7);  // Lashes end in a point.
   const ux = (x1 - x0) / l, uy = (y1 - y0) / l, more = Math.abs(s) === 1 ? s * 1.5 : 0;  // The two lashes overlap at the corners.
   return [s * EYE.rx + ux * more - uy * by, edge(s) + uy * more + ux * by];
 };
@@ -181,7 +181,7 @@ const lidRows = (edge, side) => {
   return [(s) => outside(s, side), (s) => mid(outside(s, side), line(s)), line];
 };
 const lashRows = (edge) => [lash(edge, 3.6), lash(edge, -3.6)];
-const LASH = lashRows(() => 0);
+const LASH = [(s) => [s * EYE.rx, 3.6], (s) => [s * EYE.rx, -3.6]];
 const mouthRows = (m) => {
   const x = (s) => s * m.w, top = (s) => mouthY(m, m.t, s), low = (s) => Math.min(mouthY(m, m.b, s), top(s));
   const beside = (curve, by) => (s) => {
