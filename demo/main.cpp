@@ -1,7 +1,7 @@
 // Plays a character the way a game would: only the core library and SDL's 2D renderer, no
 // editor code.
 //
-//   kukla-demo <skeleton file>                     keys 1-4 play, C shows a crowd
+//   kukla-demo <skeleton file>                     keys 1-9 play its animations, C shows a crowd
 //   kukla-demo <skeleton file> --record <folder>   writes a scripted tour as PNG frames
 #include <SDL3/SDL.h>
 
@@ -99,7 +99,15 @@ private:
 
 class Demo {
 public:
-    explicit Demo(const Skeleton& s) : hero_(s) {
+    explicit Demo(const Skeleton& s) : skeleton_(s), hero_(s) {
+        for (const Animation& a : s.animations) names_.push_back(a.name);
+        const Pose setup = s.pose(nullptr, 0);
+        const std::vector<Affine> world = worldTransforms(setup.bones);
+        double top = 1;
+        for (size_t slot = 0; slot < setup.slots.size(); ++slot)
+            if (const Attachment* a = s.attachment(static_cast<int>(slot), setup.slots[slot].attachment, kDefaultSkin))
+                for (const Vec2 p : s.worldPoints(static_cast<int>(slot), *a, setup, world)) top = std::max(top, p.y);
+        scale_ = 500 / top;
         hero_.play(0, "idle", true);
         for (int i = 0; i < 50; ++i) {
             crowd_.emplace_back(s);
@@ -113,6 +121,8 @@ public:
         play(hero_, name);
         label_ = name;
     }
+    const std::vector<std::string>& names() const { return names_; }
+    double duration(const std::string& name) const { return skeleton_.findAnimation(name)->duration; }
     void toggleCrowd() { showCrowd_ = !showCrowd_; }
 
     void update(double seconds) {
@@ -148,7 +158,7 @@ public:
             for (const double side : {-1.0, 1.0})
                 ellipse(r, kWidth / 2.0 + side * (90 + dust_ * 260), ground - 4 - dust_ * 30, 16 * (1 - dust_ / 0.35), 11 * (1 - dust_ / 0.35),
                         {0.75f, 0.7f, 0.85f, 1});
-        characters.draw(pose, kWidth / 2.0, ground, 1.65);
+        characters.draw(pose, kWidth / 2.0, ground, scale_);
         text(r, label_, 800, 5);
     }
 
@@ -177,7 +187,10 @@ private:
         SDL_SetRenderScale(r, 1, 1);
     }
 
+    const Skeleton& skeleton_;
     Player hero_;
+    std::vector<std::string> names_;
+    double scale_ = 1;  // Makes every character about equally tall.
     std::vector<Player> crowd_;
     std::string label_ = "idle";
     bool showCrowd_ = false;
@@ -186,13 +199,21 @@ private:
 
 void record(SDL_Renderer* renderer, Renderer& characters, Demo& demo, const std::filesystem::path& folder) {
     constexpr int fps = 30;
-    // Second -> what happens. The second joy interrupts the sadness halfway through.
-    const std::map<int, std::function<void()>> script{
-        {2 * fps, [&] { demo.react("wave"); }}, {5 * fps, [&] { demo.react("joy"); }},
-        {8 * fps, [&] { demo.react("sad"); }},  {10 * fps, [&] { demo.react("joy"); }},
-        {13 * fps, [&] { demo.toggleCrowd(); }}};
+    // Frame -> what happens: every animation in turn, then sadness interrupted halfway
+    // through by joy, and the crowd at the end.
+    std::map<int, std::function<void()>> script;
+    int end = 4 * fps;
+    for (const std::string& name : demo.names()) {
+        if (name == "idle") continue;
+        script[end] = [&demo, name] { demo.react(name); };
+        end += static_cast<int>((demo.duration(name) + 0.7) * fps);
+    }
+    script[end] = [&] { demo.react("sad"); };
+    script[end += 2 * fps] = [&] { demo.react("joy"); };
+    script[end += 4 * fps] = [&] { demo.toggleCrowd(); };
+    end += 4 * fps;
     std::filesystem::create_directories(folder);
-    for (int frame = 0; frame < 18 * fps; ++frame) {
+    for (int frame = 0; frame < end; ++frame) {
         if (const auto action = script.find(frame); action != script.end()) action->second();
         demo.update(1.0 / fps);
         demo.draw(renderer, characters);
@@ -216,14 +237,14 @@ int main(int argc, char** argv) try {
     }
     Document doc;
     doc.load(argv[1]);
-    for (const char* name : {"idle", "wave", "joy", "sad"})
+    for (const char* name : {"idle", "joy", "sad"})
         if (!doc.skeleton().findAnimation(name)) throw std::runtime_error(std::string("the demo needs an animation named ") + name);
 
     if (recording) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
-    if (!SDL_CreateWindowAndRenderer("Kukla demo: 1 idle, 2 wave, 3 joy, 4 sad, C crowd", kWidth, kHeight,
+    if (!SDL_CreateWindowAndRenderer("Kukla demo: 1-9 animations, C crowd", kWidth, kHeight,
                                      recording ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE, &window, &renderer))
         throw std::runtime_error(SDL_GetError());
     SDL_SetRenderLogicalPresentation(renderer, kWidth, kHeight, SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -239,10 +260,8 @@ int main(int argc, char** argv) try {
                 for (SDL_Event e; SDL_PollEvent(&e);) {
                     if (e.type == SDL_EVENT_QUIT) running = false;
                     if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat) continue;
-                    if (e.key.key == SDLK_1) demo.react("idle");
-                    if (e.key.key == SDLK_2) demo.react("wave");
-                    if (e.key.key == SDLK_3) demo.react("joy");
-                    if (e.key.key == SDLK_4) demo.react("sad");
+                    const size_t number = e.key.key - SDLK_1;  // Wraps around for keys below 1.
+                    if (e.key.key <= SDLK_9 && number < demo.names().size()) demo.react(demo.names()[number]);
                     if (e.key.key == SDLK_C) demo.toggleCrowd();
                 }
                 const Uint64 now = SDL_GetTicksNS();
