@@ -193,6 +193,31 @@ int main(int argc, char** argv) {
         key(ImGuiKey_Q);
     }
 
+    // Mesh tool: add a point, move it, take it out again; a drag is one undo step.
+    {
+        Document square;
+        square.executeAll(Json::parse(R"([
+            {"op":"create_bone","name":"a","length":50},
+            {"op":"create_slot","name":"q","bone":"a","attachment":"q"},
+            {"op":"set_attachment","slot":"q","name":"q","image":"none.png","width":200,"height":200},
+            {"op":"grid_mesh","slot":"q","name":"q","columns":1,"rows":1}])"));
+        square.save(path);
+        editor.open(path);
+        for (int i = 0; i < 4; ++i) step();
+        editor.selectSlot("q");
+        key(ImGuiKey_T);
+        const auto mesh = [&]() -> const Mesh& { return editor.document().skeleton().attachment(0, "q", "")->mesh; };
+        const size_t undos = editor.document().undoCount();
+        drag({20, 50}, {40, 60});
+        CHECK(mesh().points.size() == 5 && near(mesh().points[4].x, 40) && near(mesh().points[4].y, 60));
+        CHECK(editor.document().undoCount() == undos + 1);
+        drag({40, 60}, {40, 180});  // Stops before the mesh folds over.
+        CHECK(mesh().points.size() == 5 && mesh().points[4].y < 100);
+        key(ImGuiKey_Delete);
+        CHECK(mesh().points.size() == 4 && editor.document().skeleton().slots.size() == 1);
+        key(ImGuiKey_Q);
+    }
+
     // Another program edits the open file: the editor follows, and undo brings it back.
     withAnimation.save(path);
     editor.open(path);

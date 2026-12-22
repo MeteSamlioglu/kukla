@@ -48,6 +48,9 @@ Skeleton fromJson(const Json& json);
 //    "weights":[{"arm":0.7,"forearm":0.3},...]}   (points in image pixels from its center, Y up)
 //   {"op":"auto_weights","slot":"arm","name":"arm","bones":["arm","forearm"]}
 //   {"op":"set_weights","slot":"arm","name":"arm","weights":[{"arm":0.7,"forearm":0.3},...]}
+//   {"op":"add_mesh_point","slot":"arm","name":"arm","point":[x,y]}   (weights and deform keys are filled in)
+//   {"op":"move_mesh_point","slot":"arm","name":"arm","index":3,"point":[x,y]}
+//   {"op":"delete_mesh_point","slot":"arm","name":"arm","index":3}
 //   {"op":"delete_mesh","slot":"arm","name":"arm"}
 //
 //   {"op":"set_attachment_key","animation":"idle","slot":"eye","time":1,"attachment":"closed"}

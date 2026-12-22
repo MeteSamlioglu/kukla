@@ -1,5 +1,6 @@
 #include "check.h"
 #include "document.h"
+#include "mesh.h"
 
 using namespace kukla;
 
@@ -301,6 +302,92 @@ static void ik() {
     CHECK(s.iks.empty());
 }
 
+static double meshArea(const Mesh& mesh) {
+    double sum = 0;
+    for (const auto& t : mesh.triangles) {
+        const Vec2 a = mesh.points[t[0]], b = mesh.points[t[1]], c = mesh.points[t[2]];
+        const double area = ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
+        CHECK(area > 0);
+        sum += area;
+    }
+    return sum;
+}
+
+static void meshEditing() {
+    // Adding points anywhere, then taking them out again, never tears or folds the mesh.
+    Mesh mesh{{{0, 0}, {100, 0}, {100, 100}, {0, 100}}, {{0, 1, 2}, {0, 2, 3}}, {}};
+    std::vector<Influence> mix;
+    unsigned seed = 1;
+    const auto random = [&] { return (seed = seed * 1103515245 + 12345) / 65536 % 10000 / 100.0; };
+    for (int i = 0; i < 200; ++i) {
+        insertPoint(mesh, {random(), random()}, 0.5, mix);
+        double sum = 0;
+        for (const Influence& m : mix) sum += m.weight;
+        CHECK_NEAR(sum, 1);
+        CHECK(std::abs(meshArea(mesh) - 10000) < 0.01);
+    }
+    CHECK(insertPoint(mesh, {150, 50}, 1, mix) < 0);
+    while (mesh.points.size() > 4) {
+        CHECK(removePoint(mesh, static_cast<int>(mesh.points.size()) - 1));
+        CHECK(std::abs(meshArea(mesh) - 10000) < 0.01);
+    }
+    CHECK(mesh.triangles.size() == 2);
+    CHECK(removePoint(mesh, 1) && std::abs(meshArea(mesh) - 5000) < 0.01);
+    CHECK(!removePoint(mesh, 0));
+
+    // A traced ring segment covers everything visible and leaves the gap in it open.
+    const int size = 200;
+    std::vector<float> alpha(size * size);
+    const auto visible = [&](int x, int y) { const double r = std::hypot(x - 100.0, y - 100.0); return r < 90 && r > 45 && !(y > 100 && std::abs(x - 100) < 30); };
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) alpha[y * size + x] = visible(x, y);
+    for (const double spacing : {15.0, 30.0, 45.0}) {
+        const Mesh traced = traceMesh(alpha, size, size, 400, 400, spacing);
+        meshArea(traced);
+        const auto covered = [&](int x, int y) {
+            const Vec2 p{x * 2.0 + 1 - 200, 200 - y * 2.0 - 1};
+            for (const auto& t : traced.triangles) {
+                bool in = true;
+                for (int k = 0; k < 3; ++k) {
+                    const Vec2 a = traced.points[t[k]], b = traced.points[t[(k + 1) % 3]];
+                    in = in && (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= -1e-6;
+                }
+                if (in) return true;
+            }
+            return false;
+        };
+        int missed = 0;
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                if (visible(x, y) && !covered(x, y)) ++missed;
+        if (missed) std::cerr << "spacing " << spacing << ": " << missed << " missed, " << traced.points.size() << " points\n";
+        CHECK(missed == 0);
+        CHECK(!covered(100, 180) && !covered(2, 2));
+        CHECK(traced.points.size() < 600);
+    }
+    CHECK(traceMesh(std::vector<float>(100), 10, 10, 10, 10, 3).points.empty());
+
+    // Weights and deform keys follow the points.
+    Document doc;
+    doc.executeAll(Json::parse(R"([
+        {"op":"create_bone","name":"a"},{"op":"create_bone","name":"b","parent":"a"},
+        {"op":"create_slot","name":"s","bone":"a","attachment":"m"},
+        {"op":"set_attachment","slot":"s","name":"m","image":"m.png","width":10,"height":10},
+        {"op":"grid_mesh","slot":"s","name":"m","columns":1,"rows":1},
+        {"op":"set_weights","slot":"s","name":"m","weights":[{"a":1},{"b":1},{"b":1},{"a":1}]},
+        {"op":"create_animation","name":"x","duration":1},
+        {"op":"set_deform_key","animation":"x","slot":"s","attachment":"m","time":0,"offsets":[[0,0],[4,0],[4,0],[0,0]]},
+        {"op":"add_mesh_point","slot":"s","name":"m","point":[0,-5]}])"));
+    const auto& now = [&]() -> const Mesh& { return doc.skeleton().skins[0].entries[0].attachment.mesh; };
+    CHECK(now().points.size() == 5 && now().weights[4].size() == 2);
+    CHECK_NEAR(now().weights[4][0].weight, 0.5);
+    CHECK_NEAR(doc.skeleton().animations[0].deforms[0].keys[0].offsets[4].x, 2);
+    CHECK_THROWS(doc.execute(Json::parse(R"({"op":"move_mesh_point","slot":"s","name":"m","index":4,"point":[0,50]})")));
+    doc.execute(Json::parse(R"({"op":"move_mesh_point","slot":"s","name":"m","index":4,"point":[1,-4]})"));
+    doc.execute(Json::parse(R"({"op":"delete_mesh_point","slot":"s","name":"m","index":0})"));
+    CHECK(now().points.size() == 4 && doc.skeleton().animations[0].deforms[0].keys[0].offsets.size() == 4);
+}
+
 int main() {
     transforms();
     commands();
@@ -326,6 +413,8 @@ int main() {
         CHECK_THROWS(doc.execute(Json::parse(R"({"op":"set_weights","slot":"s","name":"m","weights":[{"a":1}]})")));
         CHECK_THROWS(doc.execute(Json::parse(R"({"op":"set_weights","slot":"s","name":"m","weights":[{"c":1},{},{},{}]})")));
     }
+
+    meshEditing();
 
     std::cout << (failures ? "FAILED\n" : "ok\n");
     return failures != 0;

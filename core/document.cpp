@@ -1,5 +1,7 @@
 #include "document.h"
 
+#include "mesh.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -347,6 +349,47 @@ void autoWeights(const Skeleton& s, int slot, Attachment& a, const std::vector<i
         for (const Influence& i : all) sum += i.weight;
         for (Influence& i : all) i.weight /= sum;
         a.mesh.weights.push_back(std::move(all));
+    }
+}
+
+// Adds, moves or deletes one mesh point. Weights and deform keys follow.
+void editMeshPoint(Skeleton& s, const Json& command, const std::string& op, int slot, Attachment& a) {
+    if (!a.hasMesh()) fail("'" + a.name + "' has no mesh");
+    for (auto& point : a.mesh.weights)
+        if (point.empty()) point.push_back({s.slots[slot].bone, 1});
+    const auto deforms = [&](const auto& change) {
+        for (Animation& animation : s.animations)
+            for (DeformTrack& t : animation.deforms)
+                if (t.slot == slot && t.attachment == a.name)
+                    for (DeformKey& key : t.keys) change(key.offsets);
+    };
+    const auto place = [&] {
+        const std::vector<Vec2> point = pointsFrom(Json{{"point", Json::array({command.contains("point") ? command["point"] : Json()})}}, "point");
+        return point.front();
+    };
+    if (op == "add_mesh_point") {
+        checkKeys(command, {"op", "slot", "skin", "name", "point", "snap"});
+        std::vector<Influence> mix;
+        if (insertPoint(a.mesh, place(), command.contains("snap") ? numberAt(command, "snap") : 1, mix) < 0)
+            fail("the point is not inside the mesh, or there is one already");
+        deforms([&](std::vector<Vec2>& offsets) {
+            Vec2 sum;
+            for (const Influence& i : mix) sum.x += offsets[i.bone].x * i.weight, sum.y += offsets[i.bone].y * i.weight;
+            offsets.push_back(sum);
+        });
+        return;
+    }
+    const double index = numberAt(command, "index");
+    if (index != std::floor(index) || index < 0 || index >= static_cast<double>(a.mesh.points.size())) fail("'index' is not a point of the mesh");
+    const int i = static_cast<int>(index);
+    if (op == "move_mesh_point") {
+        checkKeys(command, {"op", "slot", "skin", "name", "index", "point"});
+        if (!canMovePoint(a.mesh, i, place())) fail("the mesh would fold over there");
+        a.mesh.points[i] = place();
+    } else {
+        checkKeys(command, {"op", "slot", "skin", "name", "index"});
+        if (!removePoint(a.mesh, i)) fail("a mesh needs at least one triangle");
+        deforms([&](std::vector<Vec2>& offsets) { offsets.erase(offsets.begin() + i); });
     }
 }
 
@@ -854,7 +897,8 @@ void apply(Skeleton& s, const Json& command) {
         readAttachment(command, a);
         if (entry == skin.entries.end()) skin.entries.push_back({slot, a});
         else entry->attachment = a;
-    } else if (op == "set_mesh" || op == "grid_mesh" || op == "auto_weights" || op == "set_weights" || op == "delete_mesh") {
+    } else if (op == "set_mesh" || op == "grid_mesh" || op == "auto_weights" || op == "set_weights" || op == "delete_mesh" ||
+               op == "add_mesh_point" || op == "move_mesh_point" || op == "delete_mesh_point") {
         const int slot = slotOrFail(s, stringAt(command, "slot"));
         const std::string name = stringAt(command, "name");
         Skin& skin = skinOrFail(s, command.contains("skin") ? stringAt(command, "skin") : kDefaultSkin);
@@ -871,6 +915,8 @@ void apply(Skeleton& s, const Json& command) {
             for (const double n : {columns, rows})
                 if (n != std::floor(n) || n < 1 || n > 50) fail("'columns' and 'rows' must be whole numbers from 1 to 50");
             a->mesh = gridMesh(*a, static_cast<int>(columns), static_cast<int>(rows));
+        } else if (op == "add_mesh_point" || op == "move_mesh_point" || op == "delete_mesh_point") {
+            editMeshPoint(s, command, op, slot, *a);
         } else if (op == "set_weights") {
             checkKeys(command, {"op", "slot", "skin", "name", "weights"});
             if (!a->hasMesh()) fail("'" + name + "' has no mesh");

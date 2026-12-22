@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace kukla {
 
@@ -25,6 +26,8 @@ public:
     ImageCache& operator=(const ImageCache&) = delete;
 
     const Image& get(const std::filesystem::path& path);
+    // How visible each pixel is, from 0 to 1, top row first. Empty if the image cannot be read.
+    static std::vector<float> alpha(const std::filesystem::path& path, int& width, int& height);
     void clear();
 
 private:

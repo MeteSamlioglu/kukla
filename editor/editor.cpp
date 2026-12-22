@@ -1,5 +1,7 @@
 #include "editor.h"
 
+#include "mesh.h"
+
 #include <SDL3/SDL.h>
 #include <imgui_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
@@ -265,6 +267,13 @@ void Editor::shortcuts() {
         if (key_) {
             execute(keyCommand("delete_key"));
             key_.reset();
+        } else if (const int slot = doc_.skeleton().findSlot(selectedSlot_); tool_ == Tool::Mesh && slot >= 0 && meshPoint_ >= 0) {
+            if (const Attachment* a = shownAttachment(currentPose(), slot)) {
+                const Skin* skin = doc_.skeleton().findSkin(skin_);
+                execute({{"op", "delete_mesh_point"}, {"slot", selectedSlot_}, {"skin", skin && skin->find(slot, a->name) ? skin_ : kDefaultSkin},
+                         {"name", a->name}, {"index", meshPoint_}});
+            }
+            meshPoint_ = -1;
         } else {
             deleteSelected();
         }
@@ -277,6 +286,7 @@ void Editor::shortcuts() {
     if (chord(ImGuiKey_B)) tool_ = Tool::Create;
     if (chord(ImGuiKey_R)) tool_ = Tool::Deform;
     if (chord(ImGuiKey_P)) tool_ = Tool::Weights;
+    if (chord(ImGuiKey_T)) tool_ = Tool::Mesh;
 }
 
 void Editor::menuBar() {
@@ -596,9 +606,14 @@ void Editor::meshInspector(const Slot& slot, const Attachment& a, const std::str
         return Json{{"op", op}, {"slot", slot.name}, {"skin", skin}, {"name", a.name}};
     };
     if (!a.hasMesh()) {
+        float spacing = meshSpacing_ > 0 ? meshSpacing_ : static_cast<float>(std::max(a.width, a.height) / 7);
+        if (ImGui::SliderFloat("Spacing", &spacing, 4, 300, "%.0f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) meshSpacing_ = spacing;
+        ImGui::SetItemTooltip("Distance between the points of a traced mesh.");
+        if (ImGui::Button("Trace Mesh")) return traceMeshOf(slot, a, command("set_mesh"));
+        ImGui::SetItemTooltip("Follows the visible outline of the image and fills it with points.");
         ImGui::SliderInt("Columns", &meshColumns_, 1, 12);
         ImGui::SliderInt("Rows", &meshRows_, 1, 12);
-        if (ImGui::Button("Make Mesh")) {
+        if (ImGui::Button("Make Grid")) {
             Json grid = command("grid_mesh");
             grid["columns"] = meshColumns_;
             grid["rows"] = meshRows_;
@@ -627,9 +642,11 @@ void Editor::meshInspector(const Slot& slot, const Attachment& a, const std::str
         }
         Json weights = command("auto_weights");
         weights["bones"] = names;
-        execute(weights);
+        return execute(weights);
     }
     ImGui::SetItemTooltip("Weights every point by its distance to the slot's bone, its parent and the bones below it that carry no picture.");
+    ImGui::SameLine();
+    if (ImGui::Button("Edit Points")) tool_ = Tool::Mesh;
     ImGui::SameLine();
     if (ImGui::Button("Remove Mesh")) return execute(command("delete_mesh"));
     weightInspector(slot, a, command("set_weights"));
@@ -699,6 +716,107 @@ Json weightsToJson(const Skeleton& s, const std::vector<std::vector<Influence>>&
 }
 
 }  // namespace
+
+void Editor::traceMeshOf(const Slot& slot, const Attachment& a, const Json& command) {
+    int width = 0, height = 0;
+    const std::vector<float> alpha = ImageCache::alpha(doc_.path().parent_path() / a.image, width, height);
+    if (alpha.empty()) {
+        error_ = "Cannot read " + a.image;
+        return;
+    }
+    const double spacing = meshSpacing_ > 0 ? meshSpacing_ : std::max(a.width, a.height) / 7;
+    const Mesh mesh = traceMesh(alpha, width, height, a.width, a.height, spacing);
+    if (mesh.triangles.empty()) {
+        error_ = "There is nothing to trace in " + a.image + ", or the spacing is too wide.";
+        return;
+    }
+    Json set = command;
+    set["points"] = Json::array();
+    for (const Vec2 p : mesh.points) set["points"].push_back({p.x, p.y});
+    set["triangles"] = mesh.triangles;
+    execute(set);
+    selectedSlot_ = slot.name;
+}
+
+int Editor::meshPointAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const {
+    const int slot = doc_.skeleton().findSlot(selectedSlot_);
+    const Attachment* a = slot >= 0 ? shownAttachment(pose, slot) : nullptr;
+    if (!a || !a->hasMesh()) return -1;
+    const std::vector<Vec2> points = doc_.skeleton().worldPoints(slot, *a, pose, world);
+    int best = -1;
+    float nearest = kPickRadius;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const ImVec2 p = worldToScreen(points[i]);
+        if (const float d = std::hypot(p.x - screen.x, p.y - screen.y); d < nearest) nearest = d, best = static_cast<int>(i);
+    }
+    return best;
+}
+
+// Click: select a point, or add one. Drag: move it. Alt-click or Delete: take it out. Works on
+// the setup pose, where the mesh lies flat on its image.
+void Editor::handleMesh(const Pose& pose, const std::vector<Affine>& world, bool viewHovered) {
+    const Skeleton& s = doc_.skeleton();
+    const ImGuiIO& io = ImGui::GetIO();
+    const int slot = s.findSlot(selectedSlot_);
+    const Attachment* a = slot >= 0 ? shownAttachment(pose, slot) : nullptr;
+    const bool started = viewHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (started) {
+        playing_ = false;
+        key_.reset();
+        meshPoint_ = -1;
+        if (animation()) return showAnimation({});  // The next click edits.
+    }
+    if (!started && !dragging_) return;
+    const auto stop = [&] {
+        dragging_ = false;
+        doc_.endMerge();
+    };
+    const Affine toWorld = a ? world[s.slots[slot].bone] * a->placement() : Affine{};
+    if (a && !toWorld.invertible()) return stop();
+    const Vec2 at = toWorld.inverse().apply(screenToWorld(io.MousePos));
+    const auto command = [&](const char* op) {
+        const std::string owner = s.findSkin(skin_) && s.findSkin(skin_)->find(slot, a->name) ? skin_ : kDefaultSkin;
+        return Json{{"op", op}, {"slot", selectedSlot_}, {"skin", owner}, {"name", a->name}};
+    };
+    if (started) {
+        const int hit = meshPointAt(io.MousePos, pose, world);
+        if (hit >= 0 && io.KeyAlt) {
+            Json remove = command("delete_mesh_point");
+            remove["index"] = hit;
+            return execute(remove);
+        }
+        if (hit >= 0) {
+            meshPoint_ = hit;
+        } else {
+            const size_t count = a && a->hasMesh() ? a->mesh.points.size() : 0;
+            // Beside the mesh, or on a picture without one, a click selects what is there.
+            Mesh probe = count ? a->mesh : Mesh{};
+            std::vector<Influence> mix;
+            if (!count || io.KeyAlt || insertPoint(probe, at, kPickRadius / zoom_, mix) < 0) {
+                const int other = slotAt(io.MousePos, pose, world);
+                selectedSlot_ = other >= 0 ? s.slots[other].name : "";
+                if (other >= 0) selected_ = s.bones[s.slots[other].bone].name;
+                return;
+            }
+            Json add = command("add_mesh_point");
+            add["point"] = {round2(at.x), round2(at.y)};
+            add["snap"] = kPickRadius / zoom_;
+            execute(add, "viewport.mesh");
+            meshPoint_ = static_cast<int>(count);
+        }
+        dragging_ = true;
+        dragWorld_ = screenToWorld(io.MousePos);
+        return;
+    }
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !a || meshPoint_ < 0 || meshPoint_ >= static_cast<int>(a->mesh.points.size())) return stop();
+    if (io.MouseDelta.x == 0 && io.MouseDelta.y == 0) return;
+    const Vec2 to{round2(at.x), round2(at.y)};
+    if (!canMovePoint(a->mesh, meshPoint_, to)) return;  // Stops at the edge of its triangles.
+    Json move = command("move_mesh_point");
+    move["index"] = meshPoint_;
+    move["point"] = {to.x, to.y};
+    execute(move, "viewport.mesh");
+}
 
 void Editor::weightInspector(const Slot& slot, const Attachment& a, const Json& command) {
     const Skeleton& s = doc_.skeleton();
@@ -1451,6 +1569,7 @@ void Editor::viewportPanel() {
         }
         if (tool_ == Tool::Deform) handleDeform(pose, world, hovered);
         else if (tool_ == Tool::Weights) handleWeights(pose, world, hovered);
+        else if (tool_ == Tool::Mesh) handleMesh(pose, world, hovered);
         else handleTool(pose.bones, world, hoveredBone, hovered);
         pose = currentPose();  // The tool may have edited the skeleton.
         world = worldTransforms(pose.bones);
@@ -1488,6 +1607,7 @@ void Editor::viewportPanel() {
         toolButton("Rotate (E)", Tool::Rotate);
         toolButton("Create bone (B)", Tool::Create);
         toolButton("Deform (R)", Tool::Deform);
+        toolButton("Mesh (T)", Tool::Mesh);
         toolButton("Weights (P)", Tool::Weights);
         ImGui::TextDisabled("%.0f%%   %s", zoom_ * 100, animation() ? animation_.c_str() : "setup pose");
         // Options of the current tool, on a line of their own.
@@ -1505,6 +1625,7 @@ void Editor::viewportPanel() {
             ImGui::SliderFloat("Strength", &strength_, 0.05f, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SameLine();
         }
+        if (tool_ == Tool::Mesh) ImGui::TextDisabled("Click adds or selects a point, dragging moves it, Alt-click or Delete takes it out");
         if (tool_ == Tool::Deform || tool_ == Tool::Weights) {
             ImGui::SetNextItemWidth(110);
             ImGui::SliderFloat("Radius", &deformRadius_, 1, 400, "%.0f", ImGuiSliderFlags_Logarithmic);
@@ -1581,7 +1702,10 @@ void Editor::drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Aff
                     list->AddLine(worldToScreen(points[t[i]]), worldToScreen(points[t[(i + 1) % 3]]), color, 1.5f);
                 }
             if (a->hasMesh())
-                for (const Vec2 p : points) list->AddCircleFilled(worldToScreen(p), 3, IM_COL32(255, 190, 70, 255));
+                for (size_t i = 0; i < points.size(); ++i) {
+                    const bool chosen = tool_ == Tool::Mesh && static_cast<int>(i) == meshPoint_;
+                    list->AddCircleFilled(worldToScreen(points[i]), chosen ? 5.0f : 3.0f, chosen ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 190, 70, 255));
+                }
         }
     }
     if ((tool_ == Tool::Deform || tool_ == Tool::Weights) && !selectedSlot_.empty())

@@ -48,6 +48,23 @@ const ImageCache::Image& ImageCache::get(const std::filesystem::path& path) {
     return image;
 }
 
+std::vector<float> ImageCache::alpha(const std::filesystem::path& path, int& width, int& height) {
+    SDL_Surface* loaded = SDL_LoadSurface(path.string().c_str());
+    SDL_Surface* rgba = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : nullptr;
+    SDL_DestroySurface(loaded);
+    if (!rgba) return {};
+    width = rgba->w;
+    height = rgba->h;
+    std::vector<float> result;
+    result.reserve(static_cast<size_t>(width) * height);
+    for (int y = 0; y < height; ++y) {
+        const Uint8* row = static_cast<const Uint8*>(rgba->pixels) + static_cast<size_t>(y) * rgba->pitch;
+        for (int x = 0; x < width; ++x) result.push_back(row[x * 4 + 3] / 255.0f);
+    }
+    SDL_DestroySurface(rgba);
+    return result;
+}
+
 void ImageCache::clear() {
     for (auto& [path, image] : images_)
         if (image.texture) glDeleteTextures(1, &image.texture);

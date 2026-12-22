@@ -19,7 +19,7 @@ namespace kukla {
 
 class Editor {
 public:
-    enum class Tool { Select, Move, Rotate, Create, Deform, Weights };
+    enum class Tool { Select, Move, Rotate, Create, Deform, Weights, Mesh };
     enum class Brush { Add, Remove, Smooth };
 
     explicit Editor(SDL_Window* window);
@@ -93,6 +93,9 @@ private:
     void handleDeform(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
     void weightInspector(const Slot& slot, const Attachment& attachment, const Json& command);
     void handleWeights(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
+    void handleMesh(const Pose& pose, const std::vector<Affine>& world, bool viewHovered);
+    int meshPointAt(ImVec2 screen, const Pose& pose, const std::vector<Affine>& world) const;
+    void traceMeshOf(const Slot& slot, const Attachment& attachment, const Json& command);
     void drawWeights(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world) const;
     const Attachment* shownAttachment(const Pose& pose, int slot) const;
     void drawSlots(ImDrawList* list, const Pose& pose, const std::vector<Affine>& world);
@@ -154,6 +157,8 @@ private:
         double time = 0;
     };
     int meshColumns_ = 3, meshRows_ = 3;
+    float meshSpacing_ = 0;  // 0 until chosen: then it follows the size of the image.
+    int meshPoint_ = -1;     // Mesh tool: the point last clicked.
     float deformRadius_ = 30;
     // Deform tool: how strongly each mesh point follows the mouse, and where it started.
     std::vector<double> deformPull_;
