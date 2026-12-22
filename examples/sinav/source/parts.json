@@ -1,0 +1,98 @@
+{
+ "boot_left": {
+  "x": 617,
+  "y": 1894,
+  "width": 301,
+  "height": 291
+ },
+ "boot_right": {
+  "x": 1078,
+  "y": 1894,
+  "width": 305,
+  "height": 290
+ },
+ "arm_left": {
+  "x": 31,
+  "y": 505,
+  "width": 605,
+  "height": 931
+ },
+ "body": {
+  "x": 414,
+  "y": 874,
+  "width": 1179,
+  "height": 1138
+ },
+ "sash": {
+  "x": 603,
+  "y": 1480,
+  "width": 228,
+  "height": 489
+ },
+ "head": {
+  "x": 586,
+  "y": 294,
+  "width": 801,
+  "height": 712
+ },
+ "lid_left": {
+  "x": 782,
+  "y": 553,
+  "width": 167,
+  "height": 109
+ },
+ "lid_right": {
+  "x": 1070,
+  "y": 537,
+  "width": 158,
+  "height": 109
+ },
+ "eye_left": {
+  "x": 783,
+  "y": 554,
+  "width": 164,
+  "height": 106
+ },
+ "eye_right": {
+  "x": 1072,
+  "y": 539,
+  "width": 154,
+  "height": 105
+ },
+ "brow_left": {
+  "x": 719,
+  "y": 398,
+  "width": 254,
+  "height": 133
+ },
+ "brow_right": {
+  "x": 1035,
+  "y": 378,
+  "width": 232,
+  "height": 118
+ },
+ "crown": {
+  "x": 556,
+  "y": 185,
+  "width": 799,
+  "height": 251
+ },
+ "beard": {
+  "x": 625,
+  "y": 599,
+  "width": 762,
+  "height": 661
+ },
+ "braid": {
+  "x": 884,
+  "y": 1073,
+  "width": 226,
+  "height": 565
+ },
+ "arm_right": {
+  "x": 1163,
+  "y": 1014,
+  "width": 750,
+  "height": 571
+ }
+}

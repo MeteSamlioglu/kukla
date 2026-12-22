@@ -1,0 +1,116 @@
+{
+ "hair_left": {
+  "x": 360,
+  "y": 278,
+  "width": 178,
+  "height": 161
+ },
+ "hair_right": {
+  "x": 738,
+  "y": 294,
+  "width": 114,
+  "height": 153
+ },
+ "skirt": {
+  "x": 67,
+  "y": 790,
+  "width": 1029,
+  "height": 551
+ },
+ "torso": {
+  "x": 332,
+  "y": 390,
+  "width": 590,
+  "height": 612
+ },
+ "arm_left": {
+  "x": 131,
+  "y": 441,
+  "width": 458,
+  "height": 427
+ },
+ "hand_right": {
+  "x": 1055,
+  "y": 732,
+  "width": 238,
+  "height": 184
+ },
+ "arm_right": {
+  "x": 812,
+  "y": 477,
+  "width": 301,
+  "height": 368
+ },
+ "collar": {
+  "x": 255,
+  "y": 405,
+  "width": 658,
+  "height": 220
+ },
+ "brooch": {
+  "x": 654,
+  "y": 561,
+  "width": 102,
+  "height": 102
+ },
+ "face": {
+  "x": 471,
+  "y": 165,
+  "width": 322,
+  "height": 334
+ },
+ "lid_left": {
+  "x": 560,
+  "y": 253,
+  "width": 98,
+  "height": 78
+ },
+ "lid_right": {
+  "x": 688,
+  "y": 262,
+  "width": 86,
+  "height": 76
+ },
+ "eye_left": {
+  "x": 562,
+  "y": 255,
+  "width": 94,
+  "height": 74
+ },
+ "eye_right": {
+  "x": 690,
+  "y": 264,
+  "width": 82,
+  "height": 72
+ },
+ "brow_left": {
+  "x": 569,
+  "y": 214,
+  "width": 89,
+  "height": 41
+ },
+ "brow_right": {
+  "x": 702,
+  "y": 222,
+  "width": 66,
+  "height": 46
+ },
+ "mouth": {
+  "x": 592,
+  "y": 352,
+  "width": 146,
+  "height": 96
+ },
+ "hair_front": {
+  "x": 434,
+  "y": 92,
+  "width": 391,
+  "height": 239
+ },
+ "crown": {
+  "x": 512,
+  "y": 35,
+  "width": 272,
+  "height": 149
+ }
+}

@@ -122,11 +122,11 @@ public:
         for (const Animation& a : s.animations) names_.push_back(a.name);
         const Pose setup = s.pose(nullptr, 0);
         const std::vector<Affine> world = worldTransforms(setup.bones);
-        double top = 1;
+        double top = 1, side = 1;
         for (size_t slot = 0; slot < setup.slots.size(); ++slot)
             if (const Attachment* a = s.attachment(static_cast<int>(slot), setup.slots[slot].attachment, kDefaultSkin))
-                for (const Vec2 p : s.worldPoints(static_cast<int>(slot), *a, setup, world)) top = std::max(top, p.y);
-        scale_ = 580 / top;
+                for (const Vec2 p : s.worldPoints(static_cast<int>(slot), *a, setup, world)) top = std::max(top, p.y), side = std::max(side, std::abs(p.x));
+        scale_ = std::min(580 / top, 230 / side);  // Leaves room for raised arms.
         hero_.play(0, "idle", true);
         for (int i = 0; i < 50; ++i) {
             crowd_.emplace_back(s);
@@ -141,6 +141,7 @@ public:
         label_ = name;
     }
     const std::vector<std::string>& names() const { return names_; }
+    bool has(const std::string& name) const { return skeleton_.findAnimation(name); }
     double duration(const std::string& name) const { return skeleton_.findAnimation(name)->duration; }
     void toggleCrowd() { showCrowd_ = !showCrowd_; }
 
@@ -156,7 +157,7 @@ public:
             crowd_[i].update(seconds);
             // A joy wave runs through the crowd.
             const double phase = std::fmod(time_ + 100 - static_cast<double>(i % 10) * 0.12 - static_cast<double>(i / 10) * 0.2, 2.6);
-            if (phase < seconds) play(crowd_[i], i % 7 == 3 ? "wave" : "joy");
+            if (phase < seconds) play(crowd_[i], i % 7 == 3 && has("wave") ? "wave" : has("joy") ? "joy" : "idle");
         }
     }
 
@@ -231,9 +232,12 @@ void record(SDL_Renderer* renderer, Renderer& characters, Demo& demo, const std:
         script[end] = [&demo, name] { demo.react(name); };
         end += static_cast<int>((demo.duration(name) + 0.7) * fps);
     }
-    script[end] = [&] { demo.react("sad"); };
-    script[end += 2 * fps] = [&] { demo.react("joy"); };
-    script[end += 4 * fps] = [&] { demo.toggleCrowd(); };
+    if (demo.has("sad") && demo.has("joy")) {
+        script[end] = [&] { demo.react("sad"); };
+        script[end += 2 * fps] = [&] { demo.react("joy"); };
+        end += 4 * fps;
+    }
+    script[end] = [&] { demo.toggleCrowd(); };
     end += 4 * fps;
     std::filesystem::create_directories(folder);
     for (int frame = 0; frame < end; ++frame) {
@@ -260,8 +264,7 @@ int main(int argc, char** argv) try {
     }
     Document doc;
     doc.load(argv[1]);
-    for (const char* name : {"idle", "joy", "sad"})
-        if (!doc.skeleton().findAnimation(name)) throw std::runtime_error(std::string("the demo needs an animation named ") + name);
+    if (!doc.skeleton().findAnimation("idle")) throw std::runtime_error("the demo needs an animation named idle");
 
     if (recording) SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
