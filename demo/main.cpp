@@ -34,7 +34,8 @@ public:
         screen_ = custom(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_COLOR);
     }
     ~Renderer() {
-        for (auto& [path, texture] : textures_) SDL_DestroyTexture(texture);
+        for (auto& [path, levels] : textures_)
+            for (SDL_Texture* level : levels) SDL_DestroyTexture(level);
     }
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -56,7 +57,7 @@ public:
                                     color,
                                     {static_cast<float>(mesh.points[i].x / a->width + 0.5),
                                      static_cast<float>(0.5 - mesh.points[i].y / a->height)}});
-            SDL_Texture* image = texture(a->image);
+            SDL_Texture* image = texture(a->image, a->width * scale);
             SDL_SetTextureBlendMode(image, blendMode(skeleton_.slots[slot].blend));
             SDL_RenderGeometry(renderer_, image, vertices.data(), static_cast<int>(vertices.size()),
                                mesh.triangles.front().data(), static_cast<int>(mesh.triangles.size()) * 3);
@@ -74,26 +75,44 @@ private:
         return SDL_BLENDMODE_BLEND_PREMULTIPLIED;
     }
 
-    SDL_Texture* texture(const std::string& image) {
-        SDL_Texture*& texture = textures_[image];
-        if (texture) return texture;
+    // SDL's renderer has no mipmaps, so each image is kept in halved sizes too and the one
+    // closest to its size on screen is drawn. Shrinking the full image would leave jagged edges.
+    SDL_Texture* texture(const std::string& image, double width) {
+        std::vector<SDL_Texture*>& levels = textures_[image];
+        if (levels.empty()) load(image, levels);
+        float density = 1;
+        SDL_FRect area{};
+        if (SDL_GetRenderLogicalPresentationRect(renderer_, &area) && area.w > 0)
+            density = area.w / kWidth;
+        const double ratio = levels.front()->w / std::max(width * density, 1.0);
+        const int level = static_cast<int>(std::lround(std::log2(std::max(ratio, 1.0))));
+        return levels[std::min<size_t>(level, levels.size() - 1)];
+    }
+
+    void load(const std::string& image, std::vector<SDL_Texture*>& levels) {
         SDL_Surface* loaded = SDL_LoadSurface((folder_ / image).string().c_str());
         SDL_Surface* rgba = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : nullptr;
         SDL_DestroySurface(loaded);
         if (rgba) {
             SDL_PremultiplyAlpha(rgba->w, rgba->h, rgba->format, rgba->pixels, rgba->pitch, rgba->format, rgba->pixels,
                                  rgba->pitch, false);
-            texture = SDL_CreateTextureFromSurface(renderer_, rgba);
+            while (SDL_Texture* level = SDL_CreateTextureFromSurface(renderer_, rgba)) {
+                levels.push_back(level);
+                if (rgba->w < 16 || rgba->h < 16) break;
+                SDL_Surface* half = SDL_ScaleSurface(rgba, rgba->w / 2, rgba->h / 2, SDL_SCALEMODE_LINEAR);
+                if (!half) break;
+                SDL_DestroySurface(rgba);
+                rgba = half;
+            }
             SDL_DestroySurface(rgba);
         }
-        if (!texture) throw std::runtime_error("cannot load " + image + ": " + SDL_GetError());
-        return texture;
+        if (levels.empty()) throw std::runtime_error("cannot load " + image + ": " + SDL_GetError());
     }
 
     SDL_Renderer* renderer_;
     const Skeleton& skeleton_;
     std::filesystem::path folder_;
-    std::map<std::string, SDL_Texture*> textures_;
+    std::map<std::string, std::vector<SDL_Texture*>> textures_;  // Largest first.
     SDL_BlendMode multiply_, screen_;
 };
 
@@ -144,20 +163,24 @@ public:
     void draw(SDL_Renderer* r, Renderer& characters) const {
         SDL_SetRenderDrawColor(r, 38, 34, 58, 255);
         SDL_RenderClear(r);
+        const SDL_FColor top{0.36f, 0.30f, 0.86f, 1}, bottom{0.86f, 0.55f, 0.96f, 1};
+        const SDL_Vertex corners[] = {{{0, 0}, top, {}}, {{kWidth, 0}, top, {}}, {{kWidth, kHeight}, bottom, {}}, {{0, kHeight}, bottom, {}}};
+        const int sky[] = {0, 1, 2, 0, 2, 3};
+        SDL_RenderGeometry(r, nullptr, corners, 4, sky, 6);
         if (showCrowd_) {
             for (size_t i = 0; i < crowd_.size(); ++i)
-                characters.draw(crowd_[i].pose(), 63 + 66.0 * static_cast<double>(i % 10), 250 + 145.0 * static_cast<double>(i / 10), 0.34);
+                characters.draw(crowd_[i].pose(), 63 + 66.0 * static_cast<double>(i % 10), 250 + 145.0 * static_cast<double>(i / 10), scale_ * 0.21);
             text(r, "50 characters, one skeleton", 60, 3);
             return;
         }
         const double ground = 730;
         const Pose pose = hero_.pose();
         const double height = pose.bones[0].y;
-        ellipse(r, kWidth / 2.0, ground, 120 - height * 0.6, 20 - height * 0.1, {0.09f, 0.08f, 0.15f, 1});
+        ellipse(r, kWidth / 2.0, ground, 120 - height * 0.6, 20 - height * 0.1, {0.16f, 0.10f, 0.38f, 1});
         if (dust_ < 0.35)
             for (const double side : {-1.0, 1.0})
                 ellipse(r, kWidth / 2.0 + side * (90 + dust_ * 260), ground - 4 - dust_ * 30, 16 * (1 - dust_ / 0.35), 11 * (1 - dust_ / 0.35),
-                        {0.75f, 0.7f, 0.85f, 1});
+                        {1, 0.95f, 1, 1});
         characters.draw(pose, kWidth / 2.0, ground, scale_);
         text(r, label_, 800, 5);
     }
@@ -181,7 +204,7 @@ private:
 
     static void text(SDL_Renderer* r, const std::string& value, float y, float scale) {
         SDL_SetRenderScale(r, scale, scale);
-        SDL_SetRenderDrawColor(r, 255, 214, 170, 255);
+        SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
         const float width = static_cast<float>(value.size()) * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
         SDL_RenderDebugText(r, (kWidth / scale - width) / 2, y / scale, value.c_str());
         SDL_SetRenderScale(r, 1, 1);
@@ -245,8 +268,11 @@ int main(int argc, char** argv) try {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     if (!SDL_CreateWindowAndRenderer("Kukla demo: 1-9 animations, C crowd", kWidth, kHeight,
-                                     recording ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE, &window, &renderer))
+                                     (recording ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE) | SDL_WINDOW_HIGH_PIXEL_DENSITY, &window, &renderer))
         throw std::runtime_error(SDL_GetError());
+    // Recordings are drawn at twice the size, whatever the display's density is.
+    SDL_Texture* canvas = recording ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 2 * kWidth, 2 * kHeight) : nullptr;
+    if (recording && !SDL_SetRenderTarget(renderer, canvas)) throw std::runtime_error(SDL_GetError());
     SDL_SetRenderLogicalPresentation(renderer, kWidth, kHeight, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     {
         Renderer characters(renderer, doc.skeleton(), std::filesystem::path(argv[1]).parent_path());
@@ -272,6 +298,7 @@ int main(int argc, char** argv) try {
             }
         }
     }
+    SDL_DestroyTexture(canvas);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();

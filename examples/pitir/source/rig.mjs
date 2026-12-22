@@ -119,6 +119,8 @@ for (const [side, k] of SIDES) {
   slot(`pupil_${side}`, `pupil_${side}`, 'pupil', { at: [at[0] - 3 * k, at[1] - 1] });
   slot(`lower_lid_${side}`, `eye_${side}`, 'lower_lid', { at, flip });
   slot(`lid_${side}`, `eye_${side}`, 'lid', { at, flip });
+  slot(`lower_lash_${side}`, `eye_${side}`, 'lash', { at, flip });
+  slot(`lash_${side}`, `eye_${side}`, 'lash', { at, flip });
   slot(`brow_${side}`, `brow_${side}`, 'brow', { at: [at[0], 284], flip });
   EYES.push(side);
 }
@@ -143,37 +145,51 @@ function strip(slotName, image, columns, rows) {  // rows are listed from the to
 const LID_COLUMNS = Array.from({ length: 25 }, (_, i) => round(Math.sin((i / 12 - 1) * Math.PI / 2), 4));
 const MOUTH_COLUMNS = [-1.1, ...Array.from({ length: 21 }, (_, i) => round(Math.sin((i / 10 - 1) * Math.PI / 2), 4)), 1.1];
 const arc = (s) => EYE.ry * Math.sqrt(1 - s * s);
+const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+const outside = (s, side) => [s * (EYE.rx + 5.5), side * Math.sqrt(1 - s * s) * (EYE.ry + 7.5)];
+// The eye's edge moved sideways by `by`, so the lash line is equally thick all along it.
+const lash = (edge, by) => (s) => {
+  const angle = clamp(Math.asin(s), -1.5, 1.5), at = (a) => [Math.sin(a) * EYE.rx, edge(Math.sin(a))];
+  const [x0, y0] = at(angle - 0.02), [x1, y1] = at(angle + 0.02), l = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const ux = (x1 - x0) / l, uy = (y1 - y0) / l, more = Math.abs(s) === 1 ? s * 1.5 : 0;  // The two lashes overlap at the corners.
+  return [s * EYE.rx + ux * more - uy * by, edge(s) + uy * more + ux * by];
+};
 // close 0..1; tilt > 0 lowers the outer end (sad), < 0 the inner end (stern).
-const lidRows = (close, tilt) => {
-  const edge = (s) => clamp(arc(s) - close * 2 * arc(s) - tilt * s * 10 * smooth(0, 0.25, close), -arc(s), arc(s));
-  const x = (s) => s * (EYE.rx + 2.75);
-  return [(s) => [x(s), arc(s) + 5], (s) => [x(s), lerp(arc(s) + 5, edge(s) + 3, 0.5)], (s) => [x(s), edge(s) + 3], (s) => [x(s), edge(s) - 3.2]];
+const upperEdge = (close, tilt) => (s) => clamp(arc(s) - close * 2 * arc(s) - tilt * s * 10 * smooth(0, 0.25, close), -arc(s), arc(s));
+const lowerEdge = (close) => (s) => -arc(s) + close * 2 * arc(s);
+const lidRows = (edge, side) => {
+  const line = (s) => [s * EYE.rx, edge(s)];
+  return [(s) => outside(s, side), (s) => mid(outside(s, side), line(s)), line];
 };
-const lowerRows = (close) => {
-  const edge = (s) => -arc(s) + close * 2 * arc(s), x = (s) => s * (EYE.rx + 2.75);
-  return [(s) => [x(s), edge(s) + 3.2], (s) => [x(s), edge(s) - 3], (s) => [x(s), lerp(edge(s) - 3, -arc(s) - 5, 0.5)], (s) => [x(s), -arc(s) - 5]];
-};
+const lashRows = (edge) => [lash(edge, 3.6), lash(edge, -3.6)];
+const LASH = lashRows(() => 0);
 const mouthRows = (m) => {
-  const x = (s) => s * m.w, top = (s) => mouthY(m, m.t, s), low = (s) => Math.min(mouthY(m, m.b, s), top(s) - 0.4);
-  return [(s) => [x(s), top(s) + 4], ...[0, 0.25, 0.5, 0.75, 1].map((q) => (s) => [x(s), lerp(top(s), low(s), q)]), (s) => [x(s), low(s) - 4]];
+  const x = (s) => s * m.w, top = (s) => mouthY(m, m.t, s), low = (s) => Math.min(mouthY(m, m.b, s), top(s));
+  const beside = (curve, by) => (s) => {
+    const e = clamp(s, -0.98, 0.98), dx = 0.02 * m.w, dy = curve(e + 0.01) - curve(e - 0.01), l = Math.hypot(dx, dy);
+    return [x(s) - dy / l * by, curve(s) + dx / l * by];
+  };
+  return [beside(top, 3.6), ...[0, 0.25, 0.5, 0.75, 1].map((q) => (s) => [x(s), lerp(top(s), low(s), q)]), beside(low, -3.6)];
 };
 for (const side of EYES) {
-  strip(`lid_${side}`, 'lid', LID_COLUMNS, lidRows(1, 0));
-  strip(`lower_lid_${side}`, 'lower_lid', LID_COLUMNS, lowerRows(1));
+  strip(`lid_${side}`, 'lid', LID_COLUMNS, lidRows(upperEdge(1, 0), 1));
+  strip(`lower_lid_${side}`, 'lower_lid', LID_COLUMNS, lidRows(lowerEdge(1), -1));
+  strip(`lash_${side}`, 'lash', LID_COLUMNS, LASH);
+  strip(`lower_lash_${side}`, 'lash', LID_COLUMNS, LASH);
 }
 strip('mouth', 'mouth', MOUTH_COLUMNS, mouthRows(MOUTH));
 const offsets = (columns, from, to) => from.flatMap((row, j) => columns.map((s) => {
   const [a, b] = row(s), [c, d] = to[j](s); return [round(c - a, 2), round(d - b, 2)];
 }));
 const LIDS = {  // [upper, tilt, lower]
-  open: [0.06, 0, 0], soft: [0.16, 0.15, 0.04], wide: [0, 0, 0], shut: [0.86, 0, 0.04], happy: [0.2, 0, 0.8], squint: [0.12, 0, 0.3],
+  open: [0.06, 0, 0], soft: [0.16, 0.15, 0.04], wide: [0, 0, 0], shut: [0.96, 0, 0.04], happy: [0.2, 0, 0.8], squint: [0.12, 0, 0.3],
   sad: [0.3, 0.9, 0.05], weep: [0.62, 0.9, 0.1], think: [0.3, -0.3, 0.12], sleepy: [0.58, 0.2, 0.05],
 };
 const MOUTHS = {
-  smile: { w: 25, c: 5, t: -7, b: -7.5 }, grin: { w: 31, c: 7, t: -1, b: -20 }, laugh: { w: 35, c: 9, t: 2, b: -38 },
-  sad: { w: 20, c: -9, t: 4, b: 3.5 }, wail: { w: 24, c: -12, t: 7, b: -8 }, oh: { w: 13, c: -3, t: 13, b: -20, round: 1 },
-  hm: { w: 14, c: -1, t: -2, b: -2.5 }, small: { w: 13, c: 2, t: -4, b: -4.5 }, yawn: { w: 18, c: -2, t: 15, b: -28, round: 1 },
-  snore: { w: 8, c: -2, t: 5, b: -8, round: 1 }, press: { w: 22, c: 0, t: -1, b: -1.5 },
+  smile: { w: 25, c: 5, t: -7, b: -7 }, grin: { w: 31, c: 7, t: -1, b: -20 }, laugh: { w: 35, c: 9, t: 2, b: -38 },
+  sad: { w: 20, c: -9, t: 4, b: 4 }, wail: { w: 24, c: -12, t: 7, b: -8 }, oh: { w: 13, c: -3, t: 13, b: -20, round: 1 },
+  hm: { w: 14, c: -1, t: -2, b: -2 }, small: { w: 13, c: 2, t: -4, b: -4 }, yawn: { w: 18, c: -2, t: 15, b: -28, round: 1 },
+  snore: { w: 8, c: -2, t: 5, b: -8, round: 1 }, press: { w: 22, c: 0, t: -1, b: -1 },
 };
 
 // ---- Animation helpers ----
@@ -293,8 +309,11 @@ function animation(name, duration, { loop = false, move, lids, mouth, show = [],
   keys.sort((a, b) => a[0] - b[0]);
   for (const side of EYES) for (const [time, [up, tilt, low], ease = 'io'] of keys) {
     const curve = EASE[ease === 'back' ? 'out' : ease];
-    commands.push({ op: 'set_deform_key', animation: name, slot: `lid_${side}`, attachment: 'lid', time: round(time, 4), curve, offsets: offsets(LID_COLUMNS, lidRows(1, 0), lidRows(up, tilt)) },
-      { op: 'set_deform_key', animation: name, slot: `lower_lid_${side}`, attachment: 'lower_lid', time: round(time, 4), curve, offsets: offsets(LID_COLUMNS, lowerRows(1), lowerRows(low)) });
+    const upper = upperEdge(up, tilt), lower = lowerEdge(low);
+    for (const [slotName, attachment, from, to] of [
+      [`lid_${side}`, 'lid', lidRows(upperEdge(1, 0), 1), lidRows(upper, 1)], [`lash_${side}`, 'lash', LASH, lashRows(upper)],
+      [`lower_lid_${side}`, 'lower_lid', lidRows(lowerEdge(1), -1), lidRows(lower, -1)], [`lower_lash_${side}`, 'lash', LASH, lashRows(lower)],
+    ]) commands.push({ op: 'set_deform_key', animation: name, slot: slotName, attachment, time: round(time, 4), curve, offsets: offsets(LID_COLUMNS, from, to) });
   }
   for (const [time, shape, ease = 'io'] of mouth)
     commands.push({ op: 'set_deform_key', animation: name, slot: 'mouth', attachment: 'mouth', time, curve: EASE[ease], offsets: offsets(MOUTH_COLUMNS, mouthRows(MOUTH), mouthRows(MOUTHS[shape])) });
